@@ -10,7 +10,7 @@ service cloud.firestore {
     //    Firebase Console -> Authentication -> Users -> Disable/Delete that user.
     function allowedEmails() {
       return [
-        // Replace / add your allowed staff & owner emails here (lowercase):
+        // Add your allowed staff & owner emails here (lowercase):
         // "owner@example.com",
         // "staff1@example.com"
       ];
@@ -25,11 +25,14 @@ service cloud.firestore {
         );
     }
 
-    // Main billing & inventory collections
+    // Main billing, purchase & inventory collections
     match /bills/{billId} {
       allow read, write: if isAllowedUser();
     }
     match /estimates/{estimateId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /purchases/{purchaseId} {
       allow read, write: if isAllowedUser();
     }
     match /items/{itemId} {

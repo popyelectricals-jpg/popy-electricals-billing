@@ -2,16 +2,12 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Owner / Admin email (can manage staff inside Settings -> Team Access)
     function isAdmin() {
       return request.auth != null
         && request.auth.token.email != null
         && request.auth.token.email.lower() == "popyelectricals@gmail.com";
     }
 
-    // Active staff check via Firestore /allowedUsers/{lowercase_email}
-    // Add or instantly KILL staff access from inside Settings -> Team Access
-    // (no code editing needed!).
     function isAllowedStaff() {
       return request.auth != null
         && request.auth.token.email != null
@@ -23,7 +19,7 @@ service cloud.firestore {
       return isAdmin() || isAllowedStaff();
     }
 
-    // Main billing, purchase & inventory collections
+    // Main business data (local-first synced across authorized phones)
     match /bills/{billId} {
       allow read, write: if isAllowedUser();
     }
@@ -39,14 +35,28 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       allow read, write: if isAllowedUser();
     }
+
+    // Audit Log: append-only for staff (cannot tamper with or wipe history)
     match /auditLog/{logId} {
-      allow read, write: if isAllowedUser();
-    }
-    match /config/{docId} {
-      allow read, write: if isAllowedUser();
+      allow read, create: if isAllowedUser();
+      allow update, delete: if isAdmin();
     }
 
-    // Owner manages team access; staff can only read their own doc
+    // Private TEAM_PIN vault: readable by allowed users so phones auto-load
+    // TEAM_PIN with ZERO typing; writable ONLY by owner!
+    match /config/secrets {
+      allow read: if isAllowedUser();
+      allow write: if isAdmin();
+    }
+
+    // App settings: readable by all allowed users; writable ONLY by owner
+    // (prevents hijacking UPI ID or Google Sheets URL)
+    match /config/app {
+      allow read: if isAllowedUser();
+      allow write: if isAdmin();
+    }
+
+    // Team access management
     match /allowedUsers/{email} {
       allow read: if isAdmin()
         || (request.auth != null && request.auth.token.email != null && request.auth.token.email.lower() == email);

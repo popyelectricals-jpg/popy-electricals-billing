@@ -1,11 +1,11 @@
-const CACHE_NAME = "popy-electricals-v3";
+const CACHE_NAME = "popy-electricals-v4";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./config.js",
-  "./db.js",
-  "./app.js",
+  "./styles.css?v=4",
+  "./config.js?v=4",
+  "./db.js?v=4",
+  "./app.js?v=4",
   "./manifest.json",
   "./logo.png",
   "./icon-192.png",
@@ -17,7 +17,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(ASSETS))
+      .then((cache) => Promise.allSettled(ASSETS.map((u) => cache.add(u))))
       .then(() => self.skipWaiting())
   );
 });

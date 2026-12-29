@@ -353,6 +353,32 @@ function rowToRecord(obj, headers) {
   return out;
 }
 
+function normalizeSheetItem(item) {
+  if (!item || typeof item !== "object") return item;
+  const idStr = String(item.id || "").trim();
+  const nameStr = String(item.name || "").trim();
+  const skuStr = String(item.sku || "").trim();
+  if (!nameStr && idStr && !/^sheet-|^item-/i.test(idStr)) {
+    item.name = idStr;
+  } else if (nameStr && idStr && !/^sheet-|^item-/i.test(idStr) && skuStr.match(/^(?:INR|RS\.?|₹)\s*[\d,]/i)) {
+    if (nameStr.toLowerCase().indexOf(idStr.toLowerCase()) === -1) {
+      item.name = (idStr + " " + nameStr).trim();
+    }
+  }
+  const m = skuStr.match(/^(?:INR|RS\.?|₹)\s*([\d,]+(?:\.\d+)?)$/i);
+  if (m) {
+    const parsed = Number(m[1].replace(/,/g, ""));
+    if (!isNaN(parsed) && parsed > 0) {
+      if (!item.price || Number(item.price) <= 0) item.price = parsed;
+      if (!item.mrp || Number(item.mrp) <= 0) item.mrp = parsed;
+    }
+    item.sku = "";
+  }
+  if (!item.unit) item.unit = "pcs";
+  if (!item.category) item.category = "General";
+  return item;
+}
+
 /**
  * Upsert/merge records by ID — NEVER calls clearContents().
  */
@@ -424,7 +450,7 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
     if (parsed.deleted) {
       mergedDeletedIds[id] = { deletedAt: parsed.updatedAt || new Date().toISOString() };
     } else {
-      records.push(parsed);
+      records.push(tabName === "Items" ? normalizeSheetItem(parsed) : parsed);
     }
   });
 

@@ -116,4 +116,20 @@ test("10. Smart low-stock reorder ranks highest-selling low-stock items first", 
   assert.ok(ranked[0].suggestedQty >= 17);
 });
 
+test("11. Messy Google Sheet item row (name in id, INR price in sku) normalizes cleanly", () => {
+  const clean = db.normalizeItemRecord({
+    id: "SUJATA-SUPERMIX MIXI",
+    name: "",
+    sku: "INR 6600.00",
+    price: 0,
+    mrp: 0,
+    stock: 0,
+  });
+  assert.strictEqual(clean.name, "SUJATA-SUPERMIX MIXI");
+  assert.strictEqual(clean.price, 6600);
+  assert.strictEqual(clean.mrp, 6600);
+  assert.strictEqual(clean.sku, "");
+  assert.strictEqual(clean.unit, "pcs");
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

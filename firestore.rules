@@ -2,27 +2,25 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Strict allowlist:
-    // 1. User MUST be signed in with Firebase Email/Password (no anonymous access).
-    // 2. Add authorized staff/owner emails in allowedEmails() below OR add their UID
-    //    as a document at /allowedUsers/{uid} in Firestore Console.
-    // 3. To INSTANTLY KILL ACCESS for any person:
-    //    Firebase Console -> Authentication -> Users -> Disable/Delete that user.
-    function allowedEmails() {
-      return [
-        // Add your allowed staff & owner emails here (lowercase):
-        // "owner@example.com",
-        // "staff1@example.com"
-      ];
+    // Owner / Admin email (can manage staff inside Settings -> Team Access)
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == "popyelectricals@gmail.com";
+    }
+
+    // Active staff check via Firestore /allowedUsers/{lowercase_email}
+    // Add or instantly KILL staff access from inside Settings -> Team Access
+    // (no code editing needed!).
+    function isAllowedStaff() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/allowedUsers/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/allowedUsers/$(request.auth.token.email.lower())).data.active == true;
     }
 
     function isAllowedUser() {
-      return request.auth != null
-        && (
-          (request.auth.token.email != null
-            && request.auth.token.email.lower() in allowedEmails())
-          || exists(/databases/$(database)/documents/allowedUsers/$(request.auth.uid))
-        );
+      return isAdmin() || isAllowedStaff();
     }
 
     // Main billing, purchase & inventory collections
@@ -48,13 +46,13 @@ service cloud.firestore {
       allow read, write: if isAllowedUser();
     }
 
-    // Allow users to check only their own allowlist doc (managed strictly via Firebase Console)
-    match /allowedUsers/{uid} {
-      allow read: if request.auth != null && request.auth.uid == uid;
-      allow write: if false;
+    // Owner manages team access; staff can only read their own doc
+    match /allowedUsers/{email} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email != null && request.auth.token.email.lower() == email);
+      allow write: if isAdmin();
     }
 
-    // Deny everything else
     match /{document=**} {
       allow read, write: if false;
     }

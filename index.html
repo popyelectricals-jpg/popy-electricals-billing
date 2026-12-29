@@ -10,7 +10,7 @@
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
-    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles.css?v=4" />
   </head>
   <body>
     <header class="app-header">
@@ -19,7 +19,7 @@
         <div style="min-width: 0">
           <div class="brand-title" id="headerBrandName">POPY ELECTRICALS</div>
           <div class="brand-sub">
-            <span id="statusPill" class="status-pill">● Ready</span>
+            <button id="statusPill" class="status-pill" type="button" title="View Sync Health">● Ready</button>
           </div>
         </div>
       </div>
@@ -36,7 +36,7 @@
 
     <nav class="bottom-nav" aria-label="Primary Navigation">
       <button class="nav-btn active" data-tab="dashboard" type="button">
-        <span class="ico">📊</span><span>Home</span>
+        <span class="ico">🏠</span><span>Home</span>
       </button>
       <button class="nav-btn" data-tab="sales" type="button">
         <span class="ico">🧾</span><span>Sales</span>
@@ -61,8 +61,8 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="config.js"></script>
-    <script src="db.js"></script>
-    <script src="app.js"></script>
+    <script src="config.js?v=4"></script>
+    <script src="db.js?v=4"></script>
+    <script src="app.js?v=4"></script>
   </body>
 </html>

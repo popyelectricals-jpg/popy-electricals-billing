@@ -1,26 +1,22 @@
 /**
- * POPY ELECTRICALS — Google Sheets Automatic Backup Mirror (Apps Script)
+ * POPY ELECTRICALS — Google Sheets Backup Mirror + Google Drive Photo Uploads (v2)
  *
  * Linked Sheet ID: 10MB5eKanYr-o3cC4-sJhGaHoTCLmws-O_HqU8B4_R2Q
  *
- * Setup steps:
+ * Setup / Update steps:
  * 1. Open your Google Sheet -> Extensions -> Apps Script.
- * 2. Delete any code in Code.gs and paste this entire file. Click Save.
- * 3. Go to Project Settings (gear icon) -> Script Properties -> Add script property:
- *      Property: TEAM_PIN
- *      Value:    <your chosen secret passcode (6-8+ chars recommended)>
- * 4. Click Deploy -> New deployment -> Select type: Web app
- *      Execute as:      Me
- *      Who has access:  Anyone
- *    Click Deploy, authorize, and copy the Web App URL (ends with /exec).
- * 5. Paste the /exec URL into config.js (googleSheets.webAppUrl) OR inside the app's Settings.
+ * 2. Replace all code in Code.gs with this file and click Save.
+ * 3. Confirm TEAM_PIN is set under Project Settings -> Script Properties.
+ * 4. Click Deploy -> Manage deployments -> Edit (pencil) -> Version: New version -> Deploy.
+ *    (First time after v2 update, Google may ask you to re-authorize Drive access for photo uploads.)
  *
- * Security & Data Safety guarantees:
+ * Data-safety & security guarantees:
  * - Verifies TEAM_PIN from Script Properties on EVERY request.
  * - Brute-force lockout via CacheService (5 wrong attempts -> 15-minute lock).
  * - NEVER calls clearContents() on any tab.
- * - Upserts/merges rows by ID using newest updatedAt timestamp.
- * - Respects delete tombstones (deletedIds map with deletedAt timestamps).
+ * - Auto-generates stable IDs for manual rows pasted directly into the Items tab.
+ * - Stores single-line human-readable `itemsSummary` alongside `itemsJson`.
+ * - Stores compressed photos in Google Drive folders under "POPY ELECTRICALS Photos".
  */
 
 const TAB_DEFS = {
@@ -32,6 +28,7 @@ const TAB_DEFS = {
       "date",
       "customerName",
       "customerPhone",
+      "itemsSummary",
       "itemsJson",
       "subtotal",
       "discountType",
@@ -46,6 +43,7 @@ const TAB_DEFS = {
       "balanceDue",
       "paymentMethod",
       "status",
+      "photoUrl",
       "note",
       "updatedAt",
       "deleted",
@@ -59,6 +57,7 @@ const TAB_DEFS = {
       "date",
       "customerName",
       "customerPhone",
+      "itemsSummary",
       "itemsJson",
       "subtotal",
       "discountType",
@@ -71,6 +70,36 @@ const TAB_DEFS = {
       "total",
       "status",
       "convertedBillId",
+      "note",
+      "updatedAt",
+      "deleted",
+    ],
+  },
+  Purchases: {
+    key: "purchases",
+    headers: [
+      "id",
+      "purchaseNo",
+      "supplierBillNo",
+      "date",
+      "supplierName",
+      "supplierPhone",
+      "itemsSummary",
+      "itemsJson",
+      "subtotal",
+      "discountType",
+      "discountValue",
+      "discountAmount",
+      "taxEnabled",
+      "gstRate",
+      "cgst",
+      "sgst",
+      "total",
+      "paidAmount",
+      "balanceDue",
+      "paymentMethod",
+      "status",
+      "photoUrl",
       "note",
       "updatedAt",
       "deleted",
@@ -89,6 +118,8 @@ const TAB_DEFS = {
       "stock",
       "lowStock",
       "gstRate",
+      "warranty",
+      "photoUrl",
       "updatedAt",
       "deleted",
     ],
@@ -119,6 +150,7 @@ const TAB_DEFS = {
 
 const MAX_PIN_ATTEMPTS = 5;
 const LOCKOUT_SECONDS = 900; // 15 minutes
+const ROOT_PHOTO_FOLDER = "POPY ELECTRICALS Photos";
 
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
@@ -145,10 +177,7 @@ function verifyPin(providedPin) {
 
   const expected = getExpectedPin();
   if (!expected) {
-    return {
-      ok: false,
-      error: "TEAM_PIN is not configured in Google Apps Script Properties.",
-    };
+    return { ok: false, error: "TEAM_PIN is not configured in Apps Script Properties." };
   }
 
   const given = String(providedPin || "").trim();
@@ -173,6 +202,29 @@ function verifyPin(providedPin) {
   return { ok: true };
 }
 
+function buildItemsSummary(items) {
+  const list = Array.isArray(items) ? items : [];
+  return list
+    .filter(function (l) {
+      return l && l.name;
+    })
+    .map(function (l) {
+      const qty = Number(l.qty || 0);
+      const price = Number(l.price || 0);
+      const war = l.warranty ? " [" + l.warranty + "]" : "";
+      return l.name + " x" + qty + " @₹" + price + war;
+    })
+    .join(" | ");
+}
+
+function slugId(raw) {
+  return String(raw || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
 function ensureSheet(ss, name, headers) {
   let sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -184,8 +236,20 @@ function ensureSheet(ss, name, headers) {
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(headers);
     sheet.setFrozenRows(1);
+    return sheet;
+  }
+  // Ensure new v2 columns exist at header row without touching existing data
+  const existingCols = sheet.getLastColumn();
+  if (existingCols < headers.length) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
   }
   return sheet;
+}
+
+function rowValuesToObj(rowValues, headers) {
+  const o = {};
+  for (let i = 0; i < headers.length; i++) o[headers[i]] = rowValues[i];
+  return o;
 }
 
 function readSheetMap(sheet, headers) {
@@ -194,15 +258,31 @@ function readSheetMap(sheet, headers) {
   if (lastRow <= 1) return map;
 
   const numCols = headers.length;
-  const values = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
+  const headerRow = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function (h) {
+    return String(h || "").trim();
+  });
+  const values = sheet.getRange(2, 1, lastRow - 1, Math.max(numCols, headerRow.length)).getValues();
+
   for (let i = 0; i < values.length; i++) {
     const row = values[i];
-    const id = String(row[0] || "").trim();
-    if (!id) continue;
     const obj = {};
     for (let c = 0; c < numCols; c++) {
-      obj[headers[c]] = row[c];
+      const h = headers[c];
+      const colIdx = headerRow.indexOf(h);
+      obj[h] = colIdx >= 0 ? row[colIdx] : "";
     }
+
+    let id = String(obj.id || "").trim();
+    // Auto-generate stable ID for manual rows pasted directly into the Items tab!
+    if (!id) {
+      const seed = obj.name || obj.sku || obj.billNo || obj.purchaseNo || obj.title;
+      if (!seed) continue;
+      id = "sheet-" + slugId(seed) + "-" + (i + 2);
+      obj.id = id;
+      if (!obj.updatedAt) obj.updatedAt = new Date().toISOString();
+      sheet.getRange(i + 2, 1).setValue(id);
+    }
+
     map[id] = { rowIndex: i + 2, data: obj };
   }
   return map;
@@ -219,6 +299,9 @@ function recordToRow(rec, headers, isDeleted) {
   return headers.map(function (h) {
     if (h === "itemsJson") {
       return typeof rec.items === "string" ? rec.items : JSON.stringify(rec.items || []);
+    }
+    if (h === "itemsSummary") {
+      return rec.itemsSummary || buildItemsSummary(rec.items);
     }
     if (h === "deleted") {
       return isDeleted ? "YES" : "NO";
@@ -282,7 +365,6 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
   const incomingList = Array.isArray(incomingRecords) ? incomingRecords : [];
   const deletedMap = incomingDeletedIds && typeof incomingDeletedIds === "object" ? incomingDeletedIds : {};
 
-  // 1. Apply incoming live records (only if newer or absent)
   incomingList.forEach(function (rec) {
     if (!rec || !rec.id) return;
     const id = String(rec.id);
@@ -307,7 +389,6 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
     }
   });
 
-  // 2. Apply delete tombstones (mark deleted = YES only if deletedAt >= existing updatedAt)
   Object.keys(deletedMap).forEach(function (id) {
     const meta = deletedMap[id];
     const delTs = parseTs(meta && meta.deletedAt ? meta.deletedAt : meta);
@@ -336,7 +417,6 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
     }
   });
 
-  // 3. Return merged records + tombstones
   const records = [];
   const mergedDeletedIds = {};
   Object.keys(existingMap).forEach(function (id) {
@@ -349,12 +429,6 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
   });
 
   return { records: records, deletedIds: mergedDeletedIds };
-}
-
-function rowValuesToObj(rowValues, headers) {
-  const o = {};
-  for (let i = 0; i < headers.length; i++) o[headers[i]] = rowValues[i];
-  return o;
 }
 
 function mergeSettingsTab(ss, incomingSettings) {
@@ -388,6 +462,34 @@ function mergeSettingsTab(ss, incomingSettings) {
   }
 }
 
+function getOrCreateFolder(parent, name) {
+  const it = parent ? parent.getFoldersByName(name) : DriveApp.getFoldersByName(name);
+  if (it.hasNext()) return it.next();
+  return parent ? parent.createFolder(name) : DriveApp.createFolder(name);
+}
+
+function handleUploadPhoto(payload) {
+  const subName = String(payload.folder || "Items").replace(/[^a-zA-Z0-9 _-]/g, "");
+  const fileName = String(payload.fileName || "photo-" + Date.now() + ".jpg");
+  const mimeType = String(payload.mimeType || "image/jpeg");
+  const base64Data = String(payload.dataBase64 || "");
+  if (!base64Data) return { ok: false, error: "Empty photo data" };
+
+  const root = getOrCreateFolder(null, ROOT_PHOTO_FOLDER);
+  const sub = getOrCreateFolder(root, subName);
+  const bytes = Utilities.base64Decode(base64Data);
+  const blob = Utilities.newBlob(bytes, mimeType, fileName);
+  const file = sub.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const fileId = file.getId();
+  return {
+    ok: true,
+    fileId: fileId,
+    photoUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1000",
+    viewUrl: file.getUrl(),
+  };
+}
+
 function doGet(e) {
   const pin = (e && e.parameter && e.parameter.pin) || "";
   const check = verifyPin(pin);
@@ -398,6 +500,7 @@ function doGet(e) {
     ok: true,
     bills: mergeTab(ss, "Bills", [], {}),
     estimates: mergeTab(ss, "Estimates", [], {}),
+    purchases: mergeTab(ss, "Purchases", [], {}),
     items: mergeTab(ss, "Items", [], {}),
     expenses: mergeTab(ss, "Expenses", [], {}),
     auditLog: mergeTab(ss, "AuditLog", [], {}),
@@ -412,21 +515,25 @@ function doPost(e) {
     const check = verifyPin(payload.pin);
     if (!check.ok) return jsonResponse(check);
 
+    const action = payload.action || "syncAll";
+    if (action === "ping") {
+      return jsonResponse({ ok: true, message: "Connected to POPY ELECTRICALS backup sheet." });
+    }
+    if (action === "uploadPhoto") {
+      return jsonResponse(handleUploadPhoto(payload));
+    }
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const lock = LockService.getScriptLock();
-    lock.waitLock(10000);
+    lock.waitLock(12000);
 
     try {
-      const action = payload.action || "syncAll";
-      if (action === "ping") {
-        return jsonResponse({ ok: true, message: "Connected to POPY ELECTRICALS backup sheet." });
-      }
-
       const deleted = payload.deletedIds || {};
       const res = {
         ok: true,
         bills: mergeTab(ss, "Bills", payload.bills || [], deleted.bills || {}),
         estimates: mergeTab(ss, "Estimates", payload.estimates || [], deleted.estimates || {}),
+        purchases: mergeTab(ss, "Purchases", payload.purchases || [], deleted.purchases || {}),
         items: mergeTab(ss, "Items", payload.items || [], deleted.items || {}),
         expenses: mergeTab(ss, "Expenses", payload.expenses || [], deleted.expenses || {}),
         auditLog: mergeTab(ss, "AuditLog", payload.auditLog || [], {}),

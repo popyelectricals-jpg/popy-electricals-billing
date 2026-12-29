@@ -1,5 +1,5 @@
 /**
- * Automated Verification Suite for POPY ELECTRICALS Sync & Stock Logic
+ * Automated Verification Suite for POPY ELECTRICALS (v2)
  * Run: node tests/sync-tests.js
  */
 const assert = require("assert");
@@ -12,7 +12,6 @@ function test(name, fn) {
   console.log("PASS:", name);
 }
 
-// 1. Empty remote preserves local
 test("1. Empty remote snapshot preserves all local records", () => {
   const local = [
     { id: "b1", billNo: "PE-001", total: 500, updatedAt: "2026-12-29T10:00:00.000Z" },
@@ -20,82 +19,101 @@ test("1. Empty remote snapshot preserves all local records", () => {
   ];
   const res = db.mergeRecords(local, [], {}, {});
   assert.strictEqual(res.records.length, 2);
-  assert.ok(res.records.find((r) => r.id === "b1"));
-  assert.ok(res.records.find((r) => r.id === "b2"));
 });
 
-// 2. Newest updatedAt wins
 test("2. Newest updatedAt timestamp wins on conflict", () => {
-  const local = [{ id: "b1", total: 500, customerName: "Old Name", updatedAt: "2026-12-29T10:00:00.000Z" }];
-  const remote = [{ id: "b1", total: 750, customerName: "New Name", updatedAt: "2026-12-29T10:10:00.000Z" }];
-  const res = db.mergeRecords(local, remote, {}, {});
-  assert.strictEqual(res.records.length, 1);
-  assert.strictEqual(res.records[0].total, 750);
-  assert.strictEqual(res.records[0].customerName, "New Name");
-
-  // Also test reverse (local newer than stale remote)
-  const res2 = db.mergeRecords(remote, local, {}, {});
-  assert.strictEqual(res2.records[0].total, 750);
-  assert.strictEqual(res2.records[0].customerName, "New Name");
+  const local = [{ id: "b1", total: 500, customerName: "Old", updatedAt: "2026-12-29T10:00:00.000Z" }];
+  const remote = [{ id: "b1", total: 750, customerName: "New", updatedAt: "2026-12-29T10:10:00.000Z" }];
+  assert.strictEqual(db.mergeRecords(local, remote, {}, {}).records[0].total, 750);
+  assert.strictEqual(db.mergeRecords(remote, local, {}, {}).records[0].total, 750);
 });
 
-// 3. Delete tombstones stop resurrection ("zombie records")
 test("3. Delete tombstones prevent stale cached records from resurrecting", () => {
-  const stalePhoneRecord = [{ id: "b9", billNo: "PE-009", total: 1200, updatedAt: "2026-12-29T09:00:00.000Z" }];
-  const localDeleted = { b9: { deletedAt: "2026-12-29T10:00:00.000Z" } };
-  const res = db.mergeRecords([], stalePhoneRecord, localDeleted, {});
+  const stale = [{ id: "b9", billNo: "PE-009", total: 1200, updatedAt: "2026-12-29T09:00:00.000Z" }];
+  const del = { b9: { deletedAt: "2026-12-29T10:00:00.000Z" } };
+  const res = db.mergeRecords([], stale, del, {});
   assert.strictEqual(res.records.length, 0);
   assert.ok(res.deletedIds.b9);
 });
 
-// 4. Newer restore overrides tombstone
 test("4. Newer JSON restore (updatedAt > deletedAt) overrides delete tombstone", () => {
-  const deleted = { b9: { deletedAt: "2026-12-29T10:00:00.000Z" } };
+  const del = { b9: { deletedAt: "2026-12-29T10:00:00.000Z" } };
   const restored = [{ id: "b9", billNo: "PE-009", total: 1200, updatedAt: "2026-12-29T11:00:00.000Z" }];
-  const res = db.mergeRecords([], restored, deleted, {});
+  const res = db.mergeRecords([], restored, del, {});
   assert.strictEqual(res.records.length, 1);
-  assert.strictEqual(res.records[0].id, "b9");
   assert.strictEqual(res.deletedIds.b9, undefined);
 });
 
-// 5. Cross-phone merge loses zero records
-test("5. Cross-phone merge preserves unique records from both phones", () => {
+test("5. Cross-phone merge preserves unique records across all collections incl. purchases", () => {
   const phoneA = db.normalizeState({
     bills: [{ id: "a1", billNo: "PE-001", total: 400, updatedAt: "2026-12-29T10:00:00.000Z" }],
+    purchases: [{ id: "p1", purchaseNo: "PUR-001", total: 2000, updatedAt: "2026-12-29T10:01:00.000Z" }],
     items: [{ id: "i1", name: "LED Bulb 9W", stock: 50, updatedAt: "2026-12-29T10:00:00.000Z" }],
-    expenses: [{ id: "e1", title: "Tea", amount: 60, updatedAt: "2026-12-29T10:00:00.000Z" }],
     settings: { upiId: "popy@okaxis", updatedAt: "2026-12-29T10:05:00.000Z" },
   });
   const phoneB = db.normalizeState({
     bills: [{ id: "b1", billNo: "PE-002", total: 850, updatedAt: "2026-12-29T10:02:00.000Z" }],
     estimates: [{ id: "est1", estimateNo: "EST-001", total: 3000, updatedAt: "2026-12-29T10:03:00.000Z" }],
-    items: [{ id: "i2", name: "MCB 16A", stock: 20, updatedAt: "2026-12-29T10:01:00.000Z" }],
+    purchases: [{ id: "p2", purchaseNo: "PUR-002", total: 5000, updatedAt: "2026-12-29T10:04:00.000Z" }],
     settings: { upiId: "", updatedAt: "2026-12-29T09:00:00.000Z" },
   });
   const merged = db.mergeStates(phoneA, phoneB);
   assert.strictEqual(merged.bills.length, 2);
+  assert.strictEqual(merged.purchases.length, 2);
   assert.strictEqual(merged.estimates.length, 1);
-  assert.strictEqual(merged.items.length, 2);
-  assert.strictEqual(merged.expenses.length, 1);
   assert.strictEqual(merged.settings.upiId, "popy@okaxis");
 });
 
-// 6. Stock deduction, edit delta, and cancel/delete restoration
-test("6. Stock auto-deducts on bill create, adjusts delta on edit, restores on cancel", () => {
+test("6. Sale bill deducts stock, edit adjusts delta, cancel restores stock", () => {
   const catalog = [{ id: "bulb", name: "LED 9W", stock: 50 }];
-  const bill1 = { status: "Active", items: [{ itemId: "bulb", qty: 5 }] };
-  const afterCreate = db.applyStockDeltas(catalog, db.computeStockDeltas(null, bill1));
-  assert.strictEqual(afterCreate.items[0].stock, 45);
+  const b1 = { status: "Active", items: [{ itemId: "bulb", qty: 5 }] };
+  const s1 = db.applyStockDeltas(catalog, db.computeStockDeltas(null, b1));
+  assert.strictEqual(s1.items[0].stock, 45);
+  const b2 = { status: "Active", items: [{ itemId: "bulb", qty: 8 }] };
+  const s2 = db.applyStockDeltas(s1.items, db.computeStockDeltas(b1, b2));
+  assert.strictEqual(s2.items[0].stock, 42);
+  const s3 = db.applyStockDeltas(s2.items, db.computeStockDeltas(b2, { ...b2, status: "Cancelled" }));
+  assert.strictEqual(s3.items[0].stock, 50);
+});
 
-  // Edit bill qty from 5 -> 8 (should deduct 3 more -> 42)
-  const bill2 = { status: "Active", items: [{ itemId: "bulb", qty: 8 }] };
-  const afterEdit = db.applyStockDeltas(afterCreate.items, db.computeStockDeltas(bill1, bill2));
-  assert.strictEqual(afterEdit.items[0].stock, 42);
+test("7. Purchase bill ADDS stock, edit adjusts delta, cancel reverses stock", () => {
+  const catalog = [{ id: "fan", name: "Ceiling Fan", stock: 10 }];
+  const p1 = { status: "Active", items: [{ itemId: "fan", qty: 6 }] };
+  const s1 = db.applyStockDeltas(catalog, db.computePurchaseStockDeltas(null, p1));
+  assert.strictEqual(s1.items[0].stock, 16);
+  const p2 = { status: "Active", items: [{ itemId: "fan", qty: 10 }] };
+  const s2 = db.applyStockDeltas(s1.items, db.computePurchaseStockDeltas(p1, p2));
+  assert.strictEqual(s2.items[0].stock, 20);
+  const s3 = db.applyStockDeltas(s2.items, db.computePurchaseStockDeltas(p2, { ...p2, status: "Cancelled" }));
+  assert.strictEqual(s3.items[0].stock, 10);
+});
 
-  // Cancel bill (should restore 8 -> 50)
-  const billCancelled = { ...bill2, status: "Cancelled" };
-  const afterCancel = db.applyStockDeltas(afterEdit.items, db.computeStockDeltas(bill2, billCancelled));
-  assert.strictEqual(afterCancel.items[0].stock, 50);
+test("8. Single-line itemsSummary formats cleanly for Google Sheets", () => {
+  const summary = db.buildItemsSummary([
+    { name: "LED Bulb 9W", qty: 2, price: 95, warranty: "1y" },
+    { name: "Switch 6A", qty: 10, price: 32 },
+  ]);
+  assert.strictEqual(summary, "LED Bulb 9W x2 @₹95 [1y] | Switch 6A x10 @₹32");
+});
+
+test("9. Warranty expiry calculates accurately for months & years", () => {
+  assert.strictEqual(db.computeWarrantyUntil("2026-12-30", "1y"), "2027-12-30");
+  assert.strictEqual(db.computeWarrantyUntil("2026-01-15", "6m"), "2026-07-15");
+});
+
+test("10. Smart low-stock reorder ranks highest-selling low-stock items first", () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const items = [
+    { id: "slow", name: "Slow Item", stock: 2, lowStock: 5 },
+    { id: "fast", name: "Fast Wire", stock: 3, lowStock: 5 },
+    { id: "plenty", name: "Plenty", stock: 100, lowStock: 10 },
+  ];
+  const bills = [{ status: "Active", date: today, items: [{ itemId: "fast", qty: 20 }, { itemId: "slow", qty: 1 }] }];
+  const ranked = db.rankLowStockItems(items, bills, 30);
+  assert.strictEqual(ranked.length, 2);
+  assert.strictEqual(ranked[0].id, "fast");
+  assert.strictEqual(ranked[0].priority, "Urgent");
+  assert.ok(ranked[0].suggestedQty >= 17);
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

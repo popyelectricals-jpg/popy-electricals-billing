@@ -154,7 +154,9 @@
     if (!a && !b) return {};
     if (!b) return { ...a };
     if (!a) return { ...b };
-    return parseTs(b.updatedAt) > parseTs(a.updatedAt) ? { ...a, ...b } : { ...b, ...a };
+    return parseTs(b.updatedAt) > parseTs(a.updatedAt)
+      ? { ...a, ...b, sheetsWebAppUrl: b.sheetsWebAppUrl || a.sheetsWebAppUrl || "" }
+      : { ...b, ...a, sheetsWebAppUrl: a.sheetsWebAppUrl || b.sheetsWebAppUrl || "" };
   }
 
   // Sale Bill stock delta: positive = deduct from stock
@@ -377,25 +379,34 @@
   };
   let needsGsPinHandler = null;
   let authChangeHandler = null;
+  let syncInFlight = null;
+  let syncDebounceTimer = null;
+  let storageWarningShown = false;
 
   function loadLocal() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return createEmptyState(cfg);
-      return normalizeState(JSON.parse(raw), cfg);
+      const parsed = normalizeState(JSON.parse(raw), cfg);
+      parsed.items = parsed.items.map(normalizeItemRecord);
+      return parsed;
     } catch (e) {
       return createEmptyState(cfg);
     }
   }
 
-  function saveLocal(nextState) {
+  function saveLocal(nextState, skipNotify) {
     state = normalizeState(nextState, cfg);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      storageWarningShown = false;
     } catch (e) {
-      // ignore quota error
+      if (!storageWarningShown) {
+        storageWarningShown = true;
+        syncStatus.sheetsError = "Device storage almost full — export a JSON backup soon.";
+      }
     }
-    notify();
+    if (!skipNotify) notify();
   }
 
   function notify() {
@@ -568,7 +579,8 @@
             if (d._deleted) remoteDel[doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
             else remoteRecs.push({ ...d, id: doc.id });
           });
-          const merged = mergeRecords(state[col], remoteRecs, state.deletedIds[col], remoteDel);
+          const normalizedRemote = col === "items" ? remoteRecs.map(normalizeItemRecord) : remoteRecs;
+          const merged = mergeRecords(state[col], normalizedRemote, state.deletedIds[col], remoteDel);
           const next = {
             ...state,
             [col]: merged.records,
@@ -595,17 +607,61 @@
     const unsubCfg = fbDb
       .collection("config")
       .doc("app")
-      .onSnapshot((doc) => {
-        if (!doc.exists) return;
-        const d = doc.data() || {};
-        saveLocal({
-          ...state,
-          settings: mergeSettings(state.settings, d.settings || d),
-          auditLog: mergeAuditLog(state.auditLog, d.auditLog || []),
-          lastSyncAt: nowIso(),
-        });
-      });
+      .onSnapshot(
+        (doc) => {
+          if (!doc.exists) return;
+          const d = doc.data() || {};
+          saveLocal({
+            ...state,
+            settings: mergeSettings(state.settings, d.settings || d),
+            auditLog: mergeAuditLog(state.auditLog, d.auditLog || []),
+            lastSyncAt: nowIso(),
+          });
+        },
+        (err) => {
+          syncStatus.firebaseError = String(err && err.message ? err.message : err);
+          notify();
+        }
+      );
     unsubs.push(unsubCfg);
+
+    // Zero-typing TEAM_PIN vault: auto-load TEAM_PIN from private Firestore config/secrets
+    const unsubSecrets = fbDb
+      .collection("config")
+      .doc("secrets")
+      .onSnapshot(
+        (doc) => {
+          if (!doc.exists) return;
+          const d = doc.data() || {};
+          if (d.sheetsTeamPin) {
+            setGsPin(d.sheetsTeamPin);
+            syncStatus.sheetsError = "";
+            notify();
+          }
+        },
+        () => {
+          // Non-fatal if secrets doc doesn't exist yet
+        }
+      );
+    unsubs.push(unsubSecrets);
+  }
+
+  async function saveTeamPinToVault(pin) {
+    const clean = String(pin || "").trim();
+    if (!clean) return { ok: false, error: "Enter TEAM_PIN." };
+    setGsPin(clean);
+    if (!fbDb || !fbAuth || !fbAuth.currentUser || !isAdminUser()) {
+      return { ok: true, localOnly: true };
+    }
+    try {
+      await fbDb.collection("config").doc("secrets").set(
+        { sheetsTeamPin: clean, updatedAt: nowIso() },
+        { merge: true }
+      );
+      return { ok: true, vault: true };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
   }
 
   async function pushRecordToFirestore(col, record) {
@@ -662,6 +718,13 @@
     return true;
   }
 
+  function scheduleSheetsSync() {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+      syncWithSheets({ silentIfNoPin: true });
+    }, 1500);
+  }
+
   async function syncWithSheets(options) {
     const opts = options || {};
     const url = getSheetsUrl();
@@ -679,69 +742,77 @@
     const pin = getGsPin();
     if (!pin) {
       syncStatus.sheetsConnected = false;
-      syncStatus.sheetsError = "Sheets sync PIN needed";
+      syncStatus.sheetsError = "TEAM_PIN needed (tap status pill or Settings)";
       notify();
       if (!opts.silentIfNoPin && needsGsPinHandler) needsGsPinHandler();
-      return { ok: false, needsPin: true };
+      return { ok: false, needsPin: true, error: syncStatus.sheetsError };
     }
+    if (syncInFlight) return syncInFlight;
 
     syncStatus.syncing = true;
     notify();
 
-    try {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-          action: "syncAll",
-          pin,
-          bills: state.bills.map((b) => ({ ...b, itemsSummary: b.itemsSummary || buildItemsSummary(b.items) })),
-          estimates: state.estimates.map((e) => ({ ...e, itemsSummary: e.itemsSummary || buildItemsSummary(e.items) })),
-          purchases: state.purchases.map((p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) })),
-          items: state.items,
-          expenses: state.expenses,
-          auditLog: state.auditLog.slice(0, 200),
-          deletedIds: state.deletedIds,
-          settings: state.settings,
-        }),
-      });
-      const data = await resp.json();
-      if (!data || !data.ok) {
-        syncStatus.sheetsConnected = false;
-        syncStatus.sheetsError = (data && data.error) || "Sheets sync failed";
-        return { ok: false, error: syncStatus.sheetsError, locked: Boolean(data && data.locked) };
-      }
+    syncInFlight = (async () => {
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "syncAll",
+            pin,
+            bills: state.bills.map((b) => ({ ...b, itemsSummary: b.itemsSummary || buildItemsSummary(b.items) })),
+            estimates: state.estimates.map((e) => ({ ...e, itemsSummary: e.itemsSummary || buildItemsSummary(e.items) })),
+            purchases: state.purchases.map((p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) })),
+            items: state.items,
+            expenses: state.expenses,
+            auditLog: state.auditLog.slice(0, 200),
+            deletedIds: state.deletedIds,
+            settings: state.settings,
+          }),
+        });
+        const data = await resp.json();
+        if (!data || !data.ok) {
+          syncStatus.sheetsConnected = false;
+          syncStatus.sheetsError = (data && data.error) || "Sheets sync failed";
+          return { ok: false, error: syncStatus.sheetsError, locked: Boolean(data && data.locked) };
+        }
 
-      const remoteState = {
-        bills: (data.bills && data.bills.records) || [],
-        estimates: (data.estimates && data.estimates.records) || [],
-        purchases: (data.purchases && data.purchases.records) || [],
-        items: ((data.items && data.items.records) || []).map(normalizeItemRecord),
-        expenses: (data.expenses && data.expenses.records) || [],
-        auditLog: (data.auditLog && data.auditLog.records) || [],
-        deletedIds: {
-          bills: (data.bills && data.bills.deletedIds) || {},
-          estimates: (data.estimates && data.estimates.deletedIds) || {},
-          purchases: (data.purchases && data.purchases.deletedIds) || {},
-          items: (data.items && data.items.deletedIds) || {},
-          expenses: (data.expenses && data.expenses.deletedIds) || {},
-        },
-        settings: data.settings || null,
-      };
-      const merged = mergeStates(state, remoteState, cfg);
-      syncStatus.sheetsConnected = true;
-      syncStatus.sheetsError = "";
-      syncStatus.lastSyncAt = merged.lastSyncAt;
-      saveLocal(merged);
-      return { ok: true };
-    } catch (e) {
-      syncStatus.sheetsConnected = false;
-      syncStatus.sheetsError = String(e.message || e);
-      return { ok: false, error: syncStatus.sheetsError };
-    } finally {
-      syncStatus.syncing = false;
-      notify();
-    }
+        const remoteState = {
+          bills: (data.bills && data.bills.records) || [],
+          estimates: (data.estimates && data.estimates.records) || [],
+          purchases: (data.purchases && data.purchases.records) || [],
+          items: ((data.items && data.items.records) || []).map(normalizeItemRecord),
+          expenses: (data.expenses && data.expenses.records) || [],
+          auditLog: (data.auditLog && data.auditLog.records) || [],
+          deletedIds: {
+            bills: (data.bills && data.bills.deletedIds) || {},
+            estimates: (data.estimates && data.estimates.deletedIds) || {},
+            purchases: (data.purchases && data.purchases.deletedIds) || {},
+            items: (data.items && data.items.deletedIds) || {},
+            expenses: (data.expenses && data.expenses.deletedIds) || {},
+          },
+          settings: data.settings || null,
+        };
+        const prevSig = `${state.bills.length}:${state.estimates.length}:${state.purchases.length}:${state.items.length}:${state.expenses.length}:${state.auditLog.length}`;
+        const merged = mergeStates(state, remoteState, cfg);
+        const nextSig = `${merged.bills.length}:${merged.estimates.length}:${merged.purchases.length}:${merged.items.length}:${merged.expenses.length}:${merged.auditLog.length}`;
+        syncStatus.sheetsConnected = true;
+        syncStatus.sheetsError = "";
+        syncStatus.lastSyncAt = merged.lastSyncAt;
+        saveLocal(merged, prevSig === nextSig);
+        return { ok: true };
+      } catch (e) {
+        syncStatus.sheetsConnected = false;
+        syncStatus.sheetsError = String(e.message || e);
+        return { ok: false, error: syncStatus.sheetsError };
+      } finally {
+        syncStatus.syncing = false;
+        syncInFlight = null;
+        notify();
+      }
+    })();
+
+    return syncInFlight;
   }
 
   /**
@@ -876,7 +947,7 @@
     pushRecordToFirestore(col, withSummary);
     changedItems.forEach((it) => pushRecordToFirestore("items", it));
     pushConfigToFirestore();
-    syncWithSheets({ silentIfNoPin: true });
+    scheduleSheetsSync();
     return withSummary;
   }
 
@@ -982,10 +1053,15 @@
       const existing = window.firebase.apps.find((a) => a.name === secName);
       const secApp = existing || window.firebase.initializeApp(cfg.firebase, secName);
       const secAuth = secApp.auth();
+      if (window.firebase.auth && window.firebase.auth.Auth && window.firebase.auth.Auth.Persistence) {
+        await secAuth.setPersistence(window.firebase.auth.Auth.Persistence.NONE).catch(() => {});
+      }
+      let existingUser = false;
       try {
         await secAuth.createUserWithEmailAndPassword(cleanEmail, String(password));
       } catch (authErr) {
         if (!authErr || authErr.code !== "auth/email-already-in-use") throw authErr;
+        existingUser = true;
       } finally {
         await secAuth.signOut().catch(() => {});
       }
@@ -999,7 +1075,7 @@
         },
         { merge: true }
       );
-      return { ok: true };
+      return { ok: true, existingUser };
     } catch (e) {
       return { ok: false, error: String(e && e.message ? e.message : e) };
     }
@@ -1092,6 +1168,8 @@
     restoreFromJson,
     uploadPhoto,
     compressImageToBase64,
+    saveTeamPinToVault,
+    scheduleSheetsSync,
     exportJson,
     isAdminUser,
     listAllowedUsers,

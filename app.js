@@ -132,6 +132,7 @@
     return '<span class="badge unpaid">Unpaid</span>';
   }
 
+  // Header status: clickable diagnostics + shows real sync errors clearly!
   function updateHeaderStatus() {
     const status = DB.getStatus();
     const state = DB.getState();
@@ -143,6 +144,11 @@
     } else if (status.syncing) {
       pill.className = "status-pill";
       pill.textContent = "↻ Syncing…";
+    } else if (status.firebaseError || status.sheetsError) {
+      pill.className = "status-pill offline";
+      pill.textContent = status.sheetsError && status.sheetsError.includes("PIN")
+        ? "⚠ Enter Sync PIN"
+        : "⚠ Sync Issue (Tap)";
     } else if (status.firebaseConnected && status.sheetsConnected) {
       pill.className = "status-pill ok";
       pill.textContent = "● Synced (2 Clouds)";
@@ -151,12 +157,94 @@
       pill.textContent = status.firebaseConnected ? "● Cloud Live" : "● Sheet Live";
     } else {
       pill.className = "status-pill";
-      pill.textContent = "● Saved Locally";
+      pill.textContent = "● Local Saved";
     }
   }
 
+  function openSyncHealthModal() {
+    const st = DB.getStatus();
+    openModal(
+      "Sync Health & Diagnostics",
+      `
+        <div class="card" style="background:var(--bg)">
+          <div style="margin-bottom:6px"><b>Internet:</b> ${st.online ? "Online" : "Offline (Local-First Safe)"}</div>
+          <div style="margin-bottom:6px"><b>Firebase:</b> ${st.firebaseConnected ? "Connected" : esc(st.firebaseError || "Not connected")}${st.userEmail ? " (" + esc(st.userEmail) + ")" : ""}</div>
+          <div style="margin-bottom:6px"><b>Google Sheets:</b> ${st.sheetsConnected ? "Synced" : esc(st.sheetsError || "Not synced yet")}</div>
+          <div class="muted">Last sync: ${st.lastSyncAt ? esc(new Date(st.lastSyncAt).toLocaleString("en-IN")) : "Never"}</div>
+        </div>
+        <div class="row-2">
+          <button id="shRetryBtn" class="btn btn-primary" type="button">Sync Now</button>
+          <button id="shPinBtn" class="btn btn-secondary" type="button">Set TEAM_PIN</button>
+        </div>
+      `
+    );
+    $("#shRetryBtn").addEventListener("click", async () => {
+      closeModal();
+      const res = await DB.refreshAll();
+      showToast(res && res.ok ? "Synced!" : (res && res.error) || "Offline / needs login");
+    });
+    $("#shPinBtn").addEventListener("click", () => {
+      closeModal();
+      maybePromptGsPin(true);
+    });
+  }
+
   function openPhotoZoom(url, title) {
-    openModal(title || "Photo Preview", `<img src="${esc(url)}" alt="Photo" style="width:100%;border-radius:12px;max-height:70vh;object-fit:contain;background:#000" /><div style="margin-top:10px;text-align:center"><a class="btn btn-secondary btn-sm" href="${esc(url)}" target="_blank" rel="noopener">Open Full Image</a></div>`);
+    const safeUrl = /^https?:\/\//i.test(String(url || "")) ? url : "";
+    if (!safeUrl) return showToast("Invalid photo link.");
+    openModal(title || "Photo Preview", `<img src="${esc(safeUrl)}" alt="Photo" style="width:100%;border-radius:12px;max-height:70vh;object-fit:contain;background:#000" /><div style="margin-top:10px;text-align:center"><a class="btn btn-secondary btn-sm" href="${esc(safeUrl)}" target="_blank" rel="noopener">Open Full Image</a></div>`);
+  }
+
+  // Custom Payment Request Link Generator (UPI)
+  function openCustomPaymentLinkModal() {
+    const s = DB.getState().settings || {};
+    if (!s.upiId) {
+      showToast("Set your UPI ID in Settings first!");
+    }
+    openModal(
+      "Custom Payment Request Link",
+      `
+        <div class="field"><label>UPI ID</label><input id="cpUpiId" class="input" placeholder="name@upi" value="${esc(s.upiId || "")}" /></div>
+        <div class="row-2">
+          <div class="field"><label>Amount (₹)</label><input id="cpAmount" class="input" type="number" step="any" placeholder="e.g. 1250" /></div>
+          <div class="field"><label>Customer Phone (optional)</label><input id="cpPhone" class="input" type="tel" placeholder="10-digit mobile" /></div>
+        </div>
+        <div class="field"><label>Customer Name / Bill # / Note</label><input id="cpNote" class="input" placeholder="e.g. PE-012 Balance" /></div>
+        <div class="field"><label>Generated UPI Link</label><textarea id="cpOutput" class="textarea" readonly style="min-height:60px;font-size:12px"></textarea></div>
+        <div class="row-2">
+          <button id="cpCopyBtn" class="btn btn-secondary" type="button">Copy Link</button>
+          <button id="cpWaBtn" class="btn btn-ok" type="button">Send on WhatsApp</button>
+        </div>
+      `
+    );
+    const build = () => {
+      const upi = $("#cpUpiId").value.trim();
+      const amt = Number($("#cpAmount").value || 0);
+      const note = $("#cpNote").value.trim() || "Payment";
+      if (!upi || amt <= 0) {
+        $("#cpOutput").value = "";
+        return "";
+      }
+      const link = `upi://pay?pa=${encodeURIComponent(upi)}&pn=${encodeURIComponent(s.upiName || s.businessName || "POPY ELECTRICALS")}&am=${amt.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+      $("#cpOutput").value = link;
+      return link;
+    };
+    ["#cpUpiId", "#cpAmount", "#cpNote"].forEach((sel) => $(sel).addEventListener("input", build));
+    $("#cpCopyBtn").addEventListener("click", async () => {
+      const link = build();
+      if (!link) return showToast("Enter UPI ID and amount.");
+      try { await navigator.clipboard.writeText(link); showToast("UPI link copied!"); }
+      catch (e) { showToast("Copy failed — select and copy manually."); }
+    });
+    $("#cpWaBtn").addEventListener("click", () => {
+      const link = build();
+      if (!link) return showToast("Enter UPI ID and amount.");
+      const amt = Number($("#cpAmount").value || 0);
+      const note = $("#cpNote").value.trim();
+      const ph = normalizePhoneForWa($("#cpPhone").value);
+      const msg = encodeURIComponent(`*${s.businessName || "POPY ELECTRICALS"}*\nPayment Request: *${fmtMoney(amt)}*${note ? `\nRef: ${note}` : ""}\n\nPay via UPI:\n${link}\n\nPlease reply with the screenshot after payment. Thank you!`);
+      window.open(ph ? `https://wa.me/${ph}?text=${msg}` : `https://wa.me/?text=${msg}`, "_blank", "noopener");
+    });
   }
 
   // ---------- Modal ----------
@@ -339,34 +427,32 @@
     });
   }
 
-  function maybePromptGsPin() {
-    if (!DB.getSheetsUrl() || DB.getGsPin() || gsPinPromptOpen) return;
+  function maybePromptGsPin(force) {
+    if (!DB.getSheetsUrl() || (!force && DB.getGsPin()) || gsPinPromptOpen) return;
     gsPinPromptOpen = true;
     openModal(
-      "Google Sheets Sync PIN",
+      "Google Sheets TEAM_PIN",
       `
-        <p class="muted" style="margin-top:0">Enter the <b>TEAM_PIN</b> you saved in your Google Sheet's Apps Script → <b>Project Settings → Script Properties</b>.</p>
+        <p class="muted" style="margin-top:0">${DB.isAdminUser() ? "Save <b>TEAM_PIN</b> once to your private Firestore vault so every staff phone auto-loads it without typing!" : "Enter <b>TEAM_PIN</b> to sync with Google Sheets."}</p>
         <div class="field">
           <label for="gsPinPromptInput">TEAM_PIN</label>
           <input id="gsPinPromptInput" class="input" type="password" placeholder="Enter TEAM_PIN" />
         </div>
         <div class="row-2">
           <button id="gsPinSkipBtn" class="btn btn-secondary" type="button">Later</button>
-          <button id="gsPinSaveBtn" class="btn btn-primary" type="button">Save & Sync</button>
+          <button id="gsPinSaveBtn" class="btn btn-primary" type="button">${DB.isAdminUser() ? "Save to Vault & Sync" : "Save & Sync"}</button>
         </div>
       `,
-      () => {
-        gsPinPromptOpen = false;
-      }
+      () => { gsPinPromptOpen = false; }
     );
     $("#gsPinSkipBtn").addEventListener("click", closeModal);
     $("#gsPinSaveBtn").addEventListener("click", async () => {
       const pin = $("#gsPinPromptInput").value.trim();
       if (!pin) return showToast("Enter TEAM_PIN");
-      DB.setGsPin(pin);
+      await DB.saveTeamPinToVault(pin);
       closeModal();
       const res = await DB.syncWithSheets();
-      showToast(res.ok ? "Synced with Google Sheets!" : res.error || "Sync failed");
+      showToast(res.ok ? "Synced & saved for team!" : res.error || "Sync failed");
     });
   }
 
@@ -433,25 +519,42 @@
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi-card income">
+        <div class="kpi-card income clickable" id="kpiIncome">
           <div class="kpi-label">Total Income (Collected)</div>
           <div class="kpi-value">${fmtMoney(totalIncome)}</div>
           <div class="muted">Billed: ${fmtMoney(totalBilled)}</div>
         </div>
-        <div class="kpi-card due">
-          <div class="kpi-label">Receivables (Udhar)</div>
+        <div class="kpi-card due clickable" id="kpiDue">
+          <div class="kpi-label">Pending / Partial Due</div>
           <div class="kpi-value">${fmtMoney(totalReceivables)}</div>
           <div class="muted">${activeBills.length} bills · ${state.estimates.length} est.</div>
         </div>
-        <div class="kpi-card accent">
+        <div class="kpi-card accent clickable" id="kpiPur">
           <div class="kpi-label">Purchases (Stock-IN)</div>
           <div class="kpi-value">${fmtMoney(totalPurchases)}</div>
           <div class="muted">Payable: ${fmtMoney(supplierPayable)}</div>
         </div>
-        <div class="kpi-card expense">
+        <div class="kpi-card expense clickable" id="kpiExp">
           <div class="kpi-label">Total Expenses</div>
           <div class="kpi-value">${fmtMoney(totalExpenses)}</div>
           <div class="muted">Net Cash: ${fmtMoney(totalIncome - totalPurchases - totalExpenses)}</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-head" style="margin-bottom:8px">
+          <h2 style="font-size:15px">All Sections</h2>
+        </div>
+        <div class="hub-grid">
+          <button class="hub-tile" data-hub="bills" type="button"><span class="h-ico">🧾</span><span>Bills</span><span class="h-cnt">${state.bills.length}</span></button>
+          <button class="hub-tile" data-hub="estimates" type="button"><span class="h-ico">📋</span><span>Estimates</span><span class="h-cnt">${state.estimates.length}</span></button>
+          <button class="hub-tile" data-hub="purchases" type="button"><span class="h-ico">🚚</span><span>Purchases</span><span class="h-cnt">${state.purchases.length}</span></button>
+          <button class="hub-tile" data-hub="items" type="button"><span class="h-ico">📦</span><span>Items</span><span class="h-cnt">${state.items.length}</span></button>
+          <button class="hub-tile" data-hub="udhar" type="button"><span class="h-ico">💳</span><span>Pending Due</span><span class="h-cnt">${fmtMoney(totalReceivables)}</span></button>
+          <button class="hub-tile" data-hub="suppliers" type="button"><span class="h-ico">🏭</span><span>Suppliers</span><span class="h-cnt">${fmtMoney(supplierPayable)}</span></button>
+          <button class="hub-tile" data-hub="reorder" type="button"><span class="h-ico">⚠️</span><span>Low Stock</span><span class="h-cnt">${reorderList.length}</span></button>
+          <button class="hub-tile" data-hub="warranty" type="button"><span class="h-ico">🛡️</span><span>Warranty</span><span class="h-cnt">Lookup</span></button>
+          <button class="hub-tile" data-hub="paylink" type="button"><span class="h-ico">🔗</span><span>Payment Link</span><span class="h-cnt">Custom UPI</span></button>
         </div>
       </div>
 
@@ -562,8 +665,16 @@
       <div class="subtabs">
         <button class="subtab-btn ${salesSub === "bills" ? "active" : ""}" data-sales-sub="bills" type="button">Bills (${state.bills.length})</button>
         <button class="subtab-btn ${salesSub === "estimates" ? "active" : ""}" data-sales-sub="estimates" type="button">Estimates (${state.estimates.length})</button>
-        <button class="subtab-btn ${salesSub === "udhar" ? "active" : ""}" data-sales-sub="udhar" type="button">Udhar Ledger</button>
+        <button class="subtab-btn ${salesSub === "udhar" ? "active" : ""}" data-sales-sub="udhar" type="button">Pending / Credit</button>
+        <button class="subtab-btn ${salesSub === "warranty" ? "active" : ""}" data-sales-sub="warranty" type="button">Warranty</button>
       </div>`;
+
+    if (salesSub === "warranty") {
+      return `${subNav}
+        <div class="section-head"><h2>Warranty Lookup</h2></div>
+        <div class="search-bar"><input id="warSearchInput" class="input" placeholder="Search phone, bill #, or item…" value="${esc(warSearch)}" /></div>
+        <div id="warListWrap">${renderWarrantyListHtml(state)}</div>`;
+    }
 
     if (salesSub === "estimates") {
       return `${subNav}
@@ -575,13 +686,14 @@
     if (salesSub === "udhar") {
       const ledger = groupLedger(state.bills, "customerName", "customerPhone");
       return `${subNav}
-        <div class="section-head"><h2>Customer Credit Ledger (Udhar)</h2><span class="badge unpaid">Total: ${fmtMoney(ledger.reduce((s, g) => s + g.due, 0))}</span></div>
+        <div class="section-head"><h2>Pending / Credit Ledger</h2><span class="badge unpaid">Total: ${fmtMoney(ledger.reduce((s, g) => s + g.due, 0))}</span></div>
         <div class="search-bar"><input id="udharSearchInput" class="input" placeholder="Search customer name or phone…" value="${esc(udharSearch)}" /></div>
         <div id="udharListWrap">${renderLedgerListHtml(ledger, udharSearch, "customer")}</div>`;
     }
 
+    const pendingBills = state.bills.filter((b) => b.status !== "Cancelled" && Number(b.balanceDue || 0) > 0);
     return `${subNav}
-      <div class="section-head"><h2>Bills</h2><div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" id="auditLogBtn" type="button">Log</button><button class="btn btn-primary btn-sm" id="newBillBtn" type="button">+ New Bill</button></div></div>
+      <div class="section-head"><h2>Bills</h2><div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" id="customPayLinkBtn" type="button">UPI Link</button><button class="btn btn-primary btn-sm" id="newBillBtn" type="button">+ New Bill</button></div></div>
       <div class="search-bar">
         <input id="billSearchInput" class="input" placeholder="Search bill #, name, phone…" value="${esc(billSearch)}" />
         <select id="billSortSelect" class="select" style="width:110px;flex-shrink:0">
@@ -592,10 +704,46 @@
         </select>
       </div>
       <div class="chips">
-        ${[["all", "All"], ["unpaid", "Unpaid"], ["partial", "Partial"], ["paid", "Paid"], ["cash", "Cash"], ["upi", "UPI"], ["cancelled", "Cancelled"]]
+        ${[["all", "All"], ["unpaid", "Unpaid"], ["partial", "Partial Paid"], ["paid", "Paid"], ["cash", "Cash"], ["upi", "UPI"], ["cancelled", "Cancelled"]]
           .map(([k, l]) => `<button class="chip ${billFilter === k ? "active" : ""}" data-bill-filter="${k}" type="button">${l}</button>`).join("")}
       </div>
-      <div id="billListWrap">${renderBillsListHtml(state)}</div>`;
+      <div id="billListWrap">${renderBillsListHtml(state)}</div>
+      ${
+        pendingBills.length
+          ? `<div class="card" style="margin-top:14px;border-color:rgba(245,158,11,0.45)">
+               <div class="section-head" style="margin-bottom:6px">
+                 <h2 style="font-size:15px">Pending / Partial Paid (${pendingBills.length})</h2>
+                 <button class="btn btn-secondary btn-sm" id="viewAllCreditBtn" type="button">Open Credit Ledger</button>
+               </div>
+               ${pendingBills.slice(0, 6).map((b) => `
+                 <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)">
+                   <div><div style="font-weight:700">${esc(b.billNo)} · ${esc(b.customerName || "Walk-in")}</div><div class="muted">Paid ${fmtMoney(b.paidAmount)} of ${fmtMoney(b.total)}</div></div>
+                   <div style="text-align:right"><div style="font-weight:800;color:#fbbf24">${fmtMoney(b.balanceDue)}</div><button class="btn btn-secondary btn-sm" data-edit-bill="${esc(b.id)}" type="button" style="min-height:28px;margin-top:2px">Add Pay</button></div>
+                 </div>`).join("")}
+             </div>`
+          : ""
+      }`;
+  }
+
+  function renderWarrantyListHtml(state) {
+    const q = warSearch.trim().toLowerCase();
+    const entries = [];
+    state.bills.forEach((b) => {
+      if (b.status === "Cancelled") return;
+      (b.items || []).forEach((l) => {
+        if (!l.warranty) return;
+        const until = l.warrantyUntil || DB.computeWarrantyUntil(b.date, l.warranty);
+        const match = !q || String(b.customerPhone || "").toLowerCase().includes(q) || String(b.customerName || "").toLowerCase().includes(q) || String(b.billNo || "").toLowerCase().includes(q) || String(l.name || "").toLowerCase().includes(q);
+        if (match) entries.push({ billNo: b.billNo, date: b.date, customerName: b.customerName, customerPhone: b.customerPhone, item: l.name, warranty: l.warranty, until });
+      });
+    });
+    const today = todayStr();
+    return entries.length
+      ? entries.map((w) => {
+          const active = w.until && w.until >= today;
+          return `<div class="rec-card"><div class="rec-top"><div><div class="rec-title">${esc(w.item)}</div><div class="rec-meta">${esc(w.billNo)} · ${esc(w.customerName || "Walk-in")} ${w.customerPhone ? "· " + esc(w.customerPhone) : ""}</div><div class="muted">Bought: ${esc(w.date)} · Warranty: ${esc(w.warranty)}</div></div><div class="rec-amount"><span class="badge ${active ? "paid" : "unpaid"}">${active ? "Active" : "Expired"}</span><div class="muted">Till ${esc(w.until || "—")}</div></div></div></div>`;
+        }).join("")
+      : `<div class="empty-state">No warranty items found. Add warranty (e.g. <code>1y</code>, <code>2y</code>) on items!</div>`;
   }
 
   function renderEstListHtml(state) {
@@ -795,9 +943,10 @@
     const salesCgst = bills.reduce((s, b) => s + Number(b.cgst || 0), 0);
     const salesSgst = bills.reduce((s, b) => s + Number(b.sgst || 0), 0);
     const purTotal = purchases.reduce((s, p) => s + Number(p.total || 0), 0);
+    const purPaid = purchases.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
     const purGst = purchases.reduce((s, p) => s + Number(p.cgst || 0) + Number(p.sgst || 0), 0);
     const expTotal = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const netProfitCash = salesCollected - purTotal - expTotal;
+    const netProfitCash = salesCollected - purPaid - expTotal;
     const netProfitBilled = salesBilled - purTotal - expTotal;
 
     return `
@@ -908,7 +1057,7 @@
           taxEnabled: Boolean(s.taxEnabled),
           gstRate: Number(s.gstRate || 18),
           paidAmount: 0,
-          paymentMethod: "Cash",
+          paymentMethod: "Unpaid",
           status: "Active",
           photoUrl: "",
           note: isPur ? "" : s.defaultNote || "",
@@ -1107,6 +1256,10 @@
       };
       searchEl.addEventListener("focus", () => showDd(searchEl.value));
       searchEl.addEventListener("input", () => showDd(searchEl.value));
+      searchEl.addEventListener("keydown", (e) => { if (e.key === "Escape") dd.classList.add("hidden"); });
+      document.addEventListener("click", (e) => {
+        if (!dd.contains(e.target) && e.target !== searchEl) dd.classList.add("hidden");
+      }, { once: false });
 
       $("#saveDocBtn").addEventListener("click", () => {
         syncFields();
@@ -1209,7 +1362,7 @@
         <div class="field"><label>Title</label><input id="expTitle" class="input" value="${esc(exp.title)}" /></div>
         <div class="row-2">
           <div class="field"><label>Category</label><input id="expCat" class="input" value="${esc(exp.category)}" /></div>
-          <div class="field"><label>Method</label><select id="expMethod" class="select"><option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Bank">Bank</option></select></div>
+          <div class="field"><label>Method</label><select id="expMethod" class="select"><option value="Cash" ${exp.paymentMethod === "Cash" ? "selected" : ""}>Cash</option><option value="UPI" ${exp.paymentMethod === "UPI" ? "selected" : ""}>UPI</option><option value="Bank" ${exp.paymentMethod === "Bank" ? "selected" : ""}>Bank</option></select></div>
         </div>
         <button id="saveExpBtn" class="btn btn-primary" style="width:100%" type="button">Save Expense</button>
       `
@@ -1320,6 +1473,22 @@
       y += 23;
     });
 
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.beginPath(); ctx.moveTo(18, y - 6); ctx.lineTo(width - 18, y - 6); ctx.stroke();
+    y += 12;
+    if (Number(doc.discountAmount || 0) > 0) {
+      ctx.font = "12px sans-serif"; ctx.fillStyle = "#475569"; ctx.textAlign = "left";
+      ctx.fillText("Discount", 18, y);
+      ctx.textAlign = "right"; ctx.fillText("-" + fmtMoney(doc.discountAmount), width - 18, y); y += 17;
+    }
+    if (doc.taxEnabled) {
+      ctx.font = "12px sans-serif"; ctx.fillStyle = "#475569"; ctx.textAlign = "left";
+      ctx.fillText(`CGST (${doc.gstRate / 2}%)`, 18, y);
+      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.cgst), width - 18, y); y += 16;
+      ctx.textAlign = "left";
+      ctx.fillText(`SGST (${doc.gstRate / 2}%)`, 18, y);
+      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.sgst), width - 18, y); y += 18;
+    }
     ctx.strokeStyle = "#08305a";
     ctx.beginPath(); ctx.moveTo(18, y - 6); ctx.lineTo(width - 18, y - 6); ctx.stroke();
     y += 14;
@@ -1449,13 +1618,64 @@
     openModal(`Audit Log (${logs.length})`, logs.length ? logs.slice(0, 60).map((l) => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-weight:700;font-size:13px">${esc(l.summary)}</div><div class="muted">${esc(new Date(l.timestamp).toLocaleString("en-IN"))} · ${esc(l.action)}</div></div>`).join("") : `<div class="muted">No entries yet.</div>`);
   }
 
-  // ---------- Settings (incl. Change Device Lock PIN) ----------
-  function openSettings() {
+  // ---------- Settings (incl. Logs Tab, Change Device Lock PIN & Vault TEAM_PIN) ----------
+  function openSettings(initialTab) {
     const s = DB.getState().settings || {};
     const status = DB.getStatus();
+    const tab = initialTab === "logs" ? "logs" : "general";
+
+    if (tab === "logs") {
+      const logs = DB.getState().auditLog || [];
+      openModal(
+        "Settings — Activity Logs",
+        `
+          <div class="subtabs">
+            <button class="subtab-btn" id="setTabGen" type="button">General & Security</button>
+            <button class="subtab-btn active" id="setTabLogs" type="button">Logs (${logs.length})</button>
+          </div>
+          <div class="search-bar">
+            <input id="logSearchInput" class="input" placeholder="Search logs (bill, stock, sync, settings)…" />
+          </div>
+          <div style="display:flex;gap:6px;margin-bottom:8px">
+            <button id="expLogsCsvBtn" class="btn btn-secondary btn-sm" type="button">Export Logs CSV</button>
+          </div>
+          <div id="logsListWrap" style="max-height:52vh;overflow-y:auto"></div>
+        `
+      );
+      const drawLogs = (q) => {
+        const needle = String(q || "").trim().toLowerCase();
+        const filtered = logs.filter((l) =>
+          !needle ||
+          String(l.summary || "").toLowerCase().includes(needle) ||
+          String(l.action || "").toLowerCase().includes(needle) ||
+          String(l.entityType || "").toLowerCase().includes(needle) ||
+          String(l.actor || "").toLowerCase().includes(needle)
+        );
+        $("#logsListWrap").innerHTML = filtered.length
+          ? filtered.slice(0, 150).map((l) => `
+              <div style="padding:8px 0;border-bottom:1px solid var(--border)">
+                <div style="font-weight:700;font-size:13px">${esc(l.summary)}</div>
+                <div class="muted">${esc(new Date(l.timestamp).toLocaleString("en-IN"))} · <b>${esc(l.action)}</b> · ${esc(l.entityType)} · ${esc(l.actor)}</div>
+              </div>`).join("")
+          : `<div class="empty-state">No matching logs.</div>`;
+      };
+      drawLogs("");
+      $("#setTabGen").addEventListener("click", () => openSettings("general"));
+      $("#logSearchInput").addEventListener("input", (e) => drawLogs(e.target.value));
+      $("#expLogsCsvBtn").addEventListener("click", () => {
+        const csv = DB.rowsToCsv(["timestamp", "actor", "action", "entityType", "entityId", "summary"], logs);
+        downloadFile(csv, `popy-logs-${todayStr()}.csv`, "text/csv;charset=utf-8");
+      });
+      return;
+    }
+
     openModal(
       "Settings & Security",
       `
+        <div class="subtabs">
+          <button class="subtab-btn active" id="setTabGen" type="button">General & Security</button>
+          <button class="subtab-btn" id="setTabLogs" type="button">Logs (${(DB.getState().auditLog || []).length})</button>
+        </div>
         <div class="field"><label>Business Name</label><input id="setBizName" class="input" value="${esc(s.businessName)}" /></div>
         <div class="field"><label>Address</label><input id="setAddr" class="input" value="${esc(s.address)}" /></div>
         <div class="field"><label>Phones</label><input id="setPhones" class="input" value="${esc((s.phones || []).join(", "))}" /></div>
@@ -1517,9 +1737,13 @@
       `
     );
 
-    $("#saveSettingsBtn").addEventListener("click", () => {
+    if ($("#setTabLogs")) {
+      $("#setTabLogs").addEventListener("click", () => openSettings("logs"));
+    }
+
+    $("#saveSettingsBtn").addEventListener("click", async () => {
       const gsPin = $("#setGsPin").value.trim();
-      if (gsPin) DB.setGsPin(gsPin);
+      if (gsPin) await DB.saveTeamPinToVault(gsPin);
       DB.updateSettings({
         businessName: $("#setBizName").value.trim() || "POPY ELECTRICALS",
         address: $("#setAddr").value.trim(),
@@ -1721,14 +1945,33 @@
   function bindEvents(state) {
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
 
-    // Dashboard
+    // Dashboard & Hub Navigation
     on("#qaNewBill", "click", () => openDocEditor("bill"));
     on("#qaNewPurchase", "click", () => openDocEditor("purchase"));
     on("#qaNewEst", "click", () => openDocEditor("estimate"));
     on("#qaNewExp", "click", () => openExpenseEditor());
+    on("#kpiIncome", "click", () => { activeTab = "reports"; render(); });
+    on("#kpiDue", "click", () => { activeTab = "sales"; salesSub = "udhar"; render(); });
+    on("#kpiPur", "click", () => { activeTab = "stock"; stockSub = "purchases"; render(); });
+    on("#kpiExp", "click", () => { activeTab = "expenses"; render(); });
     on("#goReportsBtn", "click", () => { activeTab = "reports"; render(); });
     on("#goBillsBtn", "click", () => { activeTab = "sales"; salesSub = "bills"; render(); });
     on("#goReorderBtn", "click", () => { activeTab = "stock"; stockSub = "reorder"; render(); });
+    on("#customPayLinkBtn", "click", openCustomPaymentLinkModal);
+    on("#viewAllCreditBtn", "click", () => { salesSub = "udhar"; render(); });
+    document.querySelectorAll("[data-hub]").forEach((tile) => tile.addEventListener("click", () => {
+      const target = tile.dataset.hub;
+      if (target === "paylink") return openCustomPaymentLinkModal();
+      if (target === "bills") { activeTab = "sales"; salesSub = "bills"; }
+      else if (target === "estimates") { activeTab = "sales"; salesSub = "estimates"; }
+      else if (target === "udhar") { activeTab = "sales"; salesSub = "udhar"; }
+      else if (target === "warranty") { activeTab = "sales"; salesSub = "warranty"; }
+      else if (target === "purchases") { activeTab = "stock"; stockSub = "purchases"; }
+      else if (target === "items") { activeTab = "stock"; stockSub = "items"; }
+      else if (target === "suppliers") { activeTab = "stock"; stockSub = "suppliers"; }
+      else if (target === "reorder") { activeTab = "stock"; stockSub = "reorder"; }
+      render();
+    }));
 
     // Sub-tabs
     document.querySelectorAll("[data-sales-sub]").forEach((b) => b.addEventListener("click", () => { salesSub = b.dataset.salesSub; render(); }));
@@ -1750,7 +1993,7 @@
     on("#purSearchInput", "input", (e) => { purSearch = e.target.value; $("#purListWrap").innerHTML = renderPurchasesListHtml(state); bindDynamicListClicks(state); });
     on("#supSearchInput", "input", (e) => { supSearch = e.target.value; $("#supListWrap").innerHTML = renderLedgerListHtml(groupLedger(state.purchases, "supplierName", "supplierPhone"), supSearch, "supplier"); bindDynamicListClicks(state); });
     on("#expSearchInput", "input", (e) => { expSearch = e.target.value; render(); $("#expSearchInput")?.focus(); });
-    on("#warSearchInput", "input", (e) => { warSearch = e.target.value; render(); $("#warSearchInput")?.focus(); });
+    on("#warSearchInput", "input", (e) => { warSearch = e.target.value; if ($("#warListWrap")) $("#warListWrap").innerHTML = renderWarrantyListHtml(state); });
 
     // Stock
     on("#newItemBtn", "click", () => openItemEditor());
@@ -1794,11 +2037,13 @@
       btn.addEventListener("click", () => { activeTab = btn.dataset.tab; render(); })
     );
     $("#settingsBtn").addEventListener("click", openSettings);
+    $("#statusPill").addEventListener("click", openSyncHealthModal);
     $("#refreshBtn").addEventListener("click", async () => {
       showToast("Syncing…");
       const res = await DB.refreshAll();
       if (res && res.offline) showToast("Offline — showing saved local data.");
-      else if (res && res.ok) showToast("Synced!");
+      else if (res && res.ok) showToast("Synced with Firebase & Google Sheets!");
+      else showToast((res && res.error) || "Sync finished with warnings.");
     });
     $("#installBtn").addEventListener("click", async () => {
       if (deferredInstallPrompt) {
@@ -1816,12 +2061,16 @@
     updateInstallButton();
 
     if ("serviceWorker" in navigator) {
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!reloading) { reloading = true; window.location.reload(); }
+      });
       navigator.serviceWorker.register("./sw.js").then((reg) => {
         reg.update().catch(() => {});
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState === "visible") {
             reg.update().catch(() => {});
-            DB.refreshAll({ silentIfNoPin: true });
+            if (unlockedSession) DB.refreshAll({ silentIfNoPin: true });
           }
         });
       }).catch(() => {});
@@ -1835,7 +2084,13 @@
 
     DB.onNeedsGsPin(() => { if (unlockedSession) maybePromptGsPin(); });
     DB.onAuthChange(() => { if (!unlockedSession) showGate(); });
-    DB.subscribe(() => { if (unlockedSession) render(); else updateHeaderStatus(); });
+    DB.subscribe(() => {
+      if (!unlockedSession) return updateHeaderStatus();
+      const ae = document.activeElement;
+      const typing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && $("#appMain").contains(ae);
+      if (typing) updateHeaderStatus();
+      else render();
+    });
     DB.initFirebase();
     showGate();
   }

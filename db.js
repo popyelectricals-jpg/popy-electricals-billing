@@ -1,10 +1,8 @@
 /**
- * POPY ELECTRICALS — Triple-Layer Data-Safety & Sync Engine
+ * POPY ELECTRICALS — Triple-Layer Data-Safety & Sync Engine (v2)
  * Layer 1: LocalStorage (instant offline cache + CSV/JSON export & restore)
  * Layer 2: Firebase Firestore (Email/Password Auth + offline persistence + real-time merge)
- * Layer 3: Google Sheets via Apps Script (upsert by ID + TEAM_PIN verification)
- *
- * Pure merge functions are exported for automated Node tests (tests/sync-tests.js).
+ * Layer 3: Google Sheets + Google Drive via Apps Script (upsert by ID + TEAM_PIN + photo upload)
  */
 (function (root) {
   "use strict";
@@ -13,7 +11,7 @@
   const GS_PIN_KEY = "popy_electricals_gs_pin_v1";
   const LOCAL_PIN_HASH_KEY = "popy_electricals_device_pin_hash_v1";
   const LOCKOUT_KEY = "popy_electricals_lockout_v1";
-  const COLLECTIONS = ["bills", "estimates", "items", "expenses"];
+  const COLLECTIONS = ["bills", "estimates", "purchases", "items", "expenses"];
 
   function parseTs(val) {
     if (!val) return 0;
@@ -32,45 +30,51 @@
     return parseTs(entry);
   }
 
+  function buildItemsSummary(items) {
+    return (Array.isArray(items) ? items : [])
+      .filter((l) => l && l.name)
+      .map((l) => {
+        const war = l.warranty ? ` [${l.warranty}]` : "";
+        return `${l.name} x${Number(l.qty || 0)} @₹${Number(l.price || 0)}${war}`;
+      })
+      .join(" | ");
+  }
+
+  function computeWarrantyUntil(dateStr, warrantyCode) {
+    if (!warrantyCode || !dateStr) return "";
+    const m = String(warrantyCode).trim().toLowerCase().match(/^(\d+)\s*([my])$/);
+    if (!m) return "";
+    const amount = parseInt(m[1], 10);
+    const unit = m[2];
+    const d = new Date(dateStr + "T00:00:00Z");
+    if (Number.isNaN(d.getTime())) return "";
+    if (unit === "y") d.setUTCFullYear(d.getUTCFullYear() + amount);
+    else d.setUTCMonth(d.getUTCMonth() + amount);
+    return d.toISOString().slice(0, 10);
+  }
+
   function mergeTombstones(localMap, remoteMap) {
     const out = {};
     const a = localMap && typeof localMap === "object" ? localMap : {};
     const b = remoteMap && typeof remoteMap === "object" ? remoteMap : {};
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     keys.forEach((id) => {
-      const ta = getDeletedTs(a[id]);
-      const tb = getDeletedTs(b[id]);
-      const maxTs = Math.max(ta, tb);
-      if (maxTs > 0) {
-        out[id] = { deletedAt: new Date(maxTs).toISOString() };
-      }
+      const maxTs = Math.max(getDeletedTs(a[id]), getDeletedTs(b[id]));
+      if (maxTs > 0) out[id] = { deletedAt: new Date(maxTs).toISOString() };
     });
     return out;
   }
 
-  /**
-   * Merge two arrays of records with delete tombstones.
-   * Rules:
-   * 1. Never blindly replace local with remote (empty remote keeps all local records).
-   * 2. Newest `updatedAt` wins on ID conflict.
-   * 3. Tombstone hides record iff `deletedAt >= record.updatedAt`.
-   * 4. Newer record (e.g. JSON restore stamped with fresh `updatedAt > deletedAt`)
-   *    cleanly overrides a tombstone and clears it from the returned `deletedIds`.
-   */
   function mergeRecords(localList, remoteList, localDeleted, remoteDeleted) {
     const deletedIds = mergeTombstones(localDeleted, remoteDeleted);
     const byId = new Map();
-
     const consider = (rec) => {
       if (!rec || !rec.id) return;
       const id = String(rec.id);
       const ts = parseTs(rec.updatedAt || rec.createdAt);
       const prev = byId.get(id);
-      if (!prev || ts > prev._ts) {
-        byId.set(id, { ...rec, id, _ts: ts });
-      }
+      if (!prev || ts > prev._ts) byId.set(id, { ...rec, id, _ts: ts });
     };
-
     (Array.isArray(localList) ? localList : []).forEach(consider);
     (Array.isArray(remoteList) ? remoteList : []).forEach(consider);
 
@@ -78,27 +82,17 @@
     byId.forEach((rec, id) => {
       const delTs = getDeletedTs(deletedIds[id]);
       if (delTs > 0) {
-        if (rec._ts > delTs) {
-          // Newer restore/edit overrides older delete tombstone.
-          delete deletedIds[id];
-        } else {
-          // Tombstone wins — prevent zombie resurrection.
-          return;
-        }
+        if (rec._ts > delTs) delete deletedIds[id];
+        else return;
       }
       const clean = { ...rec };
       delete clean._ts;
       merged.push(clean);
     });
-
-    // Sort newest first for consistent UI order
     merged.sort((a, b) => parseTs(b.updatedAt || b.date || b.createdAt) - parseTs(a.updatedAt || a.date || a.createdAt));
     return { records: merged, deletedIds };
   }
 
-  /**
-   * Merge AuditLog entries (append-only, deduplicated by id, newest first, capped at 500).
-   */
   function mergeAuditLog(localLog, remoteLog) {
     const byId = new Map();
     const add = (entry) => {
@@ -107,30 +101,21 @@
     };
     (Array.isArray(localLog) ? localLog : []).forEach(add);
     (Array.isArray(remoteLog) ? remoteLog : []).forEach(add);
-    const list = Array.from(byId.values());
-    list.sort((a, b) => parseTs(b.timestamp) - parseTs(a.timestamp));
-    return list.slice(0, 500);
+    return Array.from(byId.values())
+      .sort((a, b) => parseTs(b.timestamp) - parseTs(a.timestamp))
+      .slice(0, 500);
   }
 
-  /**
-   * Timestamp-aware merge for Settings (never wipes local if remote is empty/older).
-   */
   function mergeSettings(localSettings, remoteSettings) {
     const a = localSettings && typeof localSettings === "object" ? localSettings : null;
     const b = remoteSettings && typeof remoteSettings === "object" ? remoteSettings : null;
     if (!a && !b) return {};
     if (!b) return { ...a };
     if (!a) return { ...b };
-    const ta = parseTs(a.updatedAt);
-    const tb = parseTs(b.updatedAt);
-    return tb > ta ? { ...a, ...b } : { ...b, ...a };
+    return parseTs(b.updatedAt) > parseTs(a.updatedAt) ? { ...a, ...b } : { ...b, ...a };
   }
 
-  /**
-   * Compute per-item stock quantity deltas when a bill changes.
-   * Positive delta = deduct from stock; Negative delta = restore to stock.
-   * Cancelled bills have zero active deduction (so cancelling restores stock).
-   */
+  // Sale Bill stock delta: positive = deduct from stock
   function computeStockDeltas(previousBill, nextBill) {
     const deltas = {};
     const addQty = (bill, sign) => {
@@ -142,14 +127,21 @@
         deltas[line.itemId] = (deltas[line.itemId] || 0) + sign * qty;
       });
     };
-    addQty(previousBill, -1); // restore previous bill qty
-    addQty(nextBill, +1); // deduct next bill qty
+    addQty(previousBill, -1);
+    addQty(nextBill, +1);
     return deltas;
   }
 
-  /**
-   * Apply stock deltas to items array immutably and stamp updatedAt on modified items.
-   */
+  // Purchase Bill stock delta: negative = ADD to stock (since applyStockDeltas subtracts delta)
+  function computePurchaseStockDeltas(previousPurchase, nextPurchase) {
+    const saleEquivalent = computeStockDeltas(previousPurchase, nextPurchase);
+    const out = {};
+    Object.keys(saleEquivalent).forEach((k) => {
+      out[k] = -saleEquivalent[k];
+    });
+    return out;
+  }
+
   function applyStockDeltas(items, deltas, stamp) {
     const ts = stamp || nowIso();
     const list = Array.isArray(items) ? items : [];
@@ -165,6 +157,45 @@
     return { items: updated, changedItems: changed };
   }
 
+  /**
+   * Smart Low-Stock Reorder ranking: ranks low-stock items by highest sales velocity
+   * in the last `days` (default 30 days).
+   */
+  function rankLowStockItems(items, bills, days) {
+    const windowDays = Number(days || 30);
+    const cutoff = Date.now() - windowDays * 86400000;
+    const soldMap = {};
+    (Array.isArray(bills) ? bills : []).forEach((b) => {
+      if (!b || b.status === "Cancelled") return;
+      const t = parseTs(b.date || b.updatedAt);
+      if (t && t < cutoff) return;
+      (b.items || []).forEach((l) => {
+        if (!l || !l.itemId) return;
+        soldMap[l.itemId] = (soldMap[l.itemId] || 0) + Number(l.qty || 0);
+      });
+    });
+
+    return (Array.isArray(items) ? items : [])
+      .map((it) => {
+        const stock = Number(it.stock || 0);
+        const lowStock = Number(it.lowStock || 0);
+        const sold30 = Math.round((soldMap[it.id] || 0) * 100) / 100;
+        const isLow = stock <= lowStock;
+        const target = Math.max(lowStock * 2, sold30);
+        const suggestedQty = Math.max(0, Math.ceil(target - stock));
+        const priority = isLow && sold30 > 0 ? "Urgent" : isLow ? "Reorder" : sold30 >= stock && sold30 > 0 ? "Watch" : "";
+        return { ...it, sold30, isLow, suggestedQty, priority };
+      })
+      .filter((x) => x.isLow || x.priority === "Watch")
+      .sort((a, b) => {
+        const rank = { Urgent: 0, Reorder: 1, Watch: 2 };
+        const diff = (rank[a.priority] ?? 3) - (rank[b.priority] ?? 3);
+        if (diff !== 0) return diff;
+        if (b.sold30 !== a.sold30) return b.sold30 - a.sold30;
+        return Number(a.stock || 0) - Number(b.stock || 0);
+      });
+  }
+
   function defaultSettingsFromConfig(cfg) {
     const b = (cfg && cfg.business) || {};
     const t = (cfg && cfg.defaultTax) || {};
@@ -176,6 +207,7 @@
       phones: Array.isArray(b.phones) ? b.phones.slice() : [],
       billPrefix: b.billPrefix || "PE",
       estimatePrefix: b.estimatePrefix || "EST",
+      purchasePrefix: "PUR",
       defaultNote: b.defaultNote || "Thank you for shopping with POPY ELECTRICALS. Regards!",
       taxEnabled: Boolean(t.enabled),
       gstRate: Number(t.gstRate || 18),
@@ -190,10 +222,11 @@
     return {
       bills: [],
       estimates: [],
+      purchases: [],
       items: [],
       expenses: [],
       auditLog: [],
-      deletedIds: { bills: {}, estimates: {}, items: {}, expenses: {} },
+      deletedIds: { bills: {}, estimates: {}, purchases: {}, items: {}, expenses: {} },
       settings: defaultSettingsFromConfig(cfg),
       lastSyncAt: null,
     };
@@ -206,12 +239,14 @@
     return {
       bills: Array.isArray(raw.bills) ? raw.bills : [],
       estimates: Array.isArray(raw.estimates) ? raw.estimates : [],
+      purchases: Array.isArray(raw.purchases) ? raw.purchases : [],
       items: Array.isArray(raw.items) ? raw.items : [],
       expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
       auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
       deletedIds: {
         bills: del.bills && typeof del.bills === "object" ? del.bills : {},
         estimates: del.estimates && typeof del.estimates === "object" ? del.estimates : {},
+        purchases: del.purchases && typeof del.purchases === "object" ? del.purchases : {},
         items: del.items && typeof del.items === "object" ? del.items : {},
         expenses: del.expenses && typeof del.expenses === "object" ? del.expenses : {},
       },
@@ -223,20 +258,15 @@
     };
   }
 
-  /**
-   * Merge two full app state objects losslessly.
-   */
   function mergeStates(localState, remoteState, cfg) {
     const loc = normalizeState(localState, cfg);
     const rem = normalizeState(remoteState, cfg);
     const out = createEmptyState(cfg);
-
     COLLECTIONS.forEach((col) => {
       const m = mergeRecords(loc[col], rem[col], loc.deletedIds[col], rem.deletedIds[col]);
       out[col] = m.records;
       out.deletedIds[col] = m.deletedIds;
     });
-
     out.auditLog = mergeAuditLog(loc.auditLog, rem.auditLog);
     out.settings = mergeSettings(loc.settings, rem.settings);
     out.lastSyncAt = nowIso();
@@ -244,15 +274,11 @@
   }
 
   async function sha256Hex(text) {
-    const str = String(text || "");
-    if (typeof crypto !== "undefined" && crypto.subtle && typeof TextEncoder !== "undefined") {
-      const buf = new TextEncoder().encode(str);
-      const digest = await crypto.subtle.digest("SHA-256", buf);
-      return Array.from(new Uint8Array(digest))
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-    }
-    throw new Error("Web Crypto API unavailable for SHA-256 hashing.");
+    const buf = new TextEncoder().encode(String(text || ""));
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
   }
 
   function escapeCsvCell(value) {
@@ -263,32 +289,29 @@
 
   function rowsToCsv(headers, rows) {
     const lines = [headers.map(escapeCsvCell).join(",")];
-    rows.forEach((row) => {
-      lines.push(headers.map((h) => escapeCsvCell(row[h])).join(","));
-    });
-    return "\uFEFF" + lines.join("\r\n"); // BOM for clean Excel UTF-8 ₹ symbol rendering
+    rows.forEach((row) => lines.push(headers.map((h) => escapeCsvCell(row[h])).join(",")));
+    return "\uFEFF" + lines.join("\r\n");
   }
 
-  // Export pure helpers for Node tests
   const pureApi = {
     parseTs,
+    buildItemsSummary,
+    computeWarrantyUntil,
     mergeTombstones,
     mergeRecords,
     mergeAuditLog,
     mergeSettings,
     mergeStates,
     computeStockDeltas,
+    computePurchaseStockDeltas,
     applyStockDeltas,
+    rankLowStockItems,
     normalizeState,
     createEmptyState,
     rowsToCsv,
   };
 
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = pureApi;
-  }
-
-  // Browser runtime wrapper
+  if (typeof module !== "undefined" && module.exports) module.exports = pureApi;
   if (typeof window === "undefined") return;
 
   const cfg = window.POPY_CONFIG || {};
@@ -307,6 +330,7 @@
     lastSyncAt: state.lastSyncAt,
     syncing: false,
     userEmail: "",
+    authReady: false,
   };
   let needsGsPinHandler = null;
   let authChangeHandler = null;
@@ -326,7 +350,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
-      // Storage quota error ignored safely
+      // ignore quota error
     }
     notify();
   }
@@ -335,9 +359,7 @@
     listeners.forEach((fn) => {
       try {
         fn(state, { ...syncStatus });
-      } catch (e) {
-        // ignore listener errors
-      }
+      } catch (e) {}
     });
   }
 
@@ -353,18 +375,15 @@
     try {
       if (pin) localStorage.setItem(GS_PIN_KEY, String(pin).trim());
       else localStorage.removeItem(GS_PIN_KEY);
-    } catch (e) {
-      // ignore
-    }
+    } catch (e) {}
   }
 
   function getEffectivePinHash() {
-    if (cfg.auth && cfg.auth.pinHash) return String(cfg.auth.pinHash).trim().toLowerCase();
     try {
-      return String(localStorage.getItem(LOCAL_PIN_HASH_KEY) || "").trim().toLowerCase();
-    } catch (e) {
-      return "";
-    }
+      const localHash = String(localStorage.getItem(LOCAL_PIN_HASH_KEY) || "").trim().toLowerCase();
+      if (localHash) return localHash;
+    } catch (e) {}
+    return cfg.auth && cfg.auth.pinHash ? String(cfg.auth.pinHash).trim().toLowerCase() : "";
   }
 
   async function setLocalDevicePin(pin) {
@@ -380,6 +399,19 @@
     const salt = (cfg.auth && cfg.auth.salt) || "popy-electricals-2026";
     const hash = await sha256Hex(salt + ":" + String(pin || "").trim());
     return { ok: hash === expected, unset: false };
+  }
+
+  async function changeLocalDevicePin(currentPin, newPin) {
+    const expected = getEffectivePinHash();
+    if (expected) {
+      const check = await verifyDevicePin(currentPin);
+      if (!check.ok) return { ok: false, error: "Current PIN is incorrect." };
+    }
+    if (!newPin || String(newPin).trim().length < 4) {
+      return { ok: false, error: "New PIN must be at least 4 characters." };
+    }
+    await setLocalDevicePin(newPin);
+    return { ok: true };
   }
 
   function getLockoutInfo() {
@@ -402,10 +434,7 @@
     const lockoutSeconds = (cfg.auth && cfg.auth.lockoutSeconds) || 300;
     const cur = getLockoutInfo();
     const attempts = cur.attempts + 1;
-    let lockedUntil = 0;
-    if (attempts >= maxAttempts) {
-      lockedUntil = Date.now() + lockoutSeconds * 1000;
-    }
+    const lockedUntil = attempts >= maxAttempts ? Date.now() + lockoutSeconds * 1000 : 0;
     localStorage.setItem(LOCKOUT_KEY, JSON.stringify({ attempts, lockedUntil }));
     return {
       attempts,
@@ -428,6 +457,7 @@
   function initFirebase() {
     if (firebaseApp) return true;
     if (!window.firebase || !cfg.firebase || !cfg.firebase.apiKey) {
+      syncStatus.authReady = true;
       syncStatus.firebaseError = "Firebase SDK or config missing";
       return false;
     }
@@ -437,15 +467,13 @@
         : window.firebase.initializeApp(cfg.firebase);
       fbAuth = window.firebase.auth();
       fbDb = window.firebase.firestore();
-      fbDb.enablePersistence({ synchronizeTabs: true }).catch(() => {
-        // Persistence may fail in private browsing or multiple tabs; non-fatal.
-      });
+      fbDb.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
       fbAuth.onAuthStateChanged((user) => {
+        syncStatus.authReady = true;
         syncStatus.userEmail = user ? user.email || "" : "";
-        if (user) {
-          attachFirestoreListeners();
-        } else {
+        if (user) attachFirestoreListeners();
+        else {
           detachFirestoreListeners();
           syncStatus.firebaseConnected = false;
         }
@@ -454,6 +482,7 @@
       });
       return true;
     } catch (e) {
+      syncStatus.authReady = true;
       syncStatus.firebaseError = String(e.message || e);
       return false;
     }
@@ -477,9 +506,7 @@
     unsubs.forEach((fn) => {
       try {
         fn();
-      } catch (e) {
-        // ignore
-      }
+      } catch (e) {}
     });
     unsubs = [];
   }
@@ -495,13 +522,9 @@
           const remoteDel = {};
           snap.forEach((doc) => {
             const d = doc.data() || {};
-            if (d._deleted) {
-              remoteDel[doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
-            } else {
-              remoteRecs.push({ ...d, id: doc.id });
-            }
+            if (d._deleted) remoteDel[doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
+            else remoteRecs.push({ ...d, id: doc.id });
           });
-          // Never blindly replace: merge by newest updatedAt + tombstones
           const merged = mergeRecords(state[col], remoteRecs, state.deletedIds[col], remoteDel);
           const next = {
             ...state,
@@ -516,9 +539,10 @@
         },
         (err) => {
           syncStatus.firebaseConnected = false;
-          syncStatus.firebaseError = err && err.code === "permission-denied"
-            ? "Access denied by firestore.rules allowlist."
-            : String(err && err.message ? err.message : err);
+          syncStatus.firebaseError =
+            err && err.code === "permission-denied"
+              ? "Access denied by firestore.rules allowlist."
+              : String(err && err.message ? err.message : err);
           notify();
         }
       );
@@ -528,38 +552,23 @@
     const unsubCfg = fbDb
       .collection("config")
       .doc("app")
-      .onSnapshot(
-        (doc) => {
-          if (!doc.exists) return;
-          const d = doc.data() || {};
-          const mergedSettings = mergeSettings(state.settings, d.settings || d);
-          const mergedLog = mergeAuditLog(state.auditLog, d.auditLog || []);
-          const next = {
-            ...state,
-            settings: mergedSettings,
-            auditLog: mergedLog,
-            lastSyncAt: nowIso(),
-          };
-          syncStatus.firebaseConnected = true;
-          syncStatus.firebaseError = "";
-          syncStatus.lastSyncAt = next.lastSyncAt;
-          saveLocal(next);
-        },
-        (err) => {
-          syncStatus.firebaseError = String(err && err.message ? err.message : err);
-          notify();
-        }
-      );
+      .onSnapshot((doc) => {
+        if (!doc.exists) return;
+        const d = doc.data() || {};
+        saveLocal({
+          ...state,
+          settings: mergeSettings(state.settings, d.settings || d),
+          auditLog: mergeAuditLog(state.auditLog, d.auditLog || []),
+          lastSyncAt: nowIso(),
+        });
+      });
     unsubs.push(unsubCfg);
   }
 
   async function pushRecordToFirestore(col, record) {
     if (!fbDb || !fbAuth || !fbAuth.currentUser || !record || !record.id) return false;
     try {
-      await fbDb
-        .collection(col)
-        .doc(String(record.id))
-        .set({ ...record, _deleted: false }, { merge: true });
+      await fbDb.collection(col).doc(String(record.id)).set({ ...record, _deleted: false }, { merge: true });
       syncStatus.firebaseConnected = true;
       syncStatus.firebaseError = "";
       return true;
@@ -589,14 +598,7 @@
       await fbDb
         .collection("config")
         .doc("app")
-        .set(
-          {
-            settings: state.settings,
-            auditLog: state.auditLog.slice(0, 200),
-            updatedAt: nowIso(),
-          },
-          { merge: true }
-        );
+        .set({ settings: state.settings, auditLog: state.auditLog.slice(0, 200), updatedAt: nowIso() }, { merge: true });
       return true;
     } catch (e) {
       syncStatus.firebaseError = String(e.message || e);
@@ -610,9 +612,7 @@
     COLLECTIONS.forEach((col) => {
       state[col].forEach((rec) => ops.push(pushRecordToFirestore(col, rec)));
       const del = state.deletedIds[col] || {};
-      Object.keys(del).forEach((id) => {
-        ops.push(pushTombstoneToFirestore(col, id, del[id].deletedAt));
-      });
+      Object.keys(del).forEach((id) => ops.push(pushTombstoneToFirestore(col, id, del[id].deletedAt)));
     });
     ops.push(pushConfigToFirestore());
     await Promise.allSettled(ops);
@@ -626,12 +626,12 @@
       syncStatus.sheetsConnected = false;
       syncStatus.sheetsError = "";
       notify();
-      return { ok: false, skipped: true, reason: "No Apps Script URL configured" };
+      return { ok: false, skipped: true };
     }
     if (!navigator.onLine) {
       syncStatus.online = false;
       notify();
-      return { ok: false, skipped: true, reason: "Offline" };
+      return { ok: false, skipped: true };
     }
     const pin = getGsPin();
     if (!pin) {
@@ -648,12 +648,13 @@
     try {
       const resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids CORS preflight on Apps Script
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify({
           action: "syncAll",
           pin,
-          bills: state.bills,
-          estimates: state.estimates,
+          bills: state.bills.map((b) => ({ ...b, itemsSummary: b.itemsSummary || buildItemsSummary(b.items) })),
+          estimates: state.estimates.map((e) => ({ ...e, itemsSummary: e.itemsSummary || buildItemsSummary(e.items) })),
+          purchases: state.purchases.map((p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) })),
           items: state.items,
           expenses: state.expenses,
           auditLog: state.auditLog.slice(0, 200),
@@ -671,12 +672,14 @@
       const remoteState = {
         bills: (data.bills && data.bills.records) || [],
         estimates: (data.estimates && data.estimates.records) || [],
+        purchases: (data.purchases && data.purchases.records) || [],
         items: (data.items && data.items.records) || [],
         expenses: (data.expenses && data.expenses.records) || [],
         auditLog: (data.auditLog && data.auditLog.records) || [],
         deletedIds: {
           bills: (data.bills && data.bills.deletedIds) || {},
           estimates: (data.estimates && data.estimates.deletedIds) || {},
+          purchases: (data.purchases && data.purchases.deletedIds) || {},
           items: (data.items && data.items.deletedIds) || {},
           expenses: (data.expenses && data.expenses.deletedIds) || {},
         },
@@ -698,6 +701,59 @@
     }
   }
 
+  /**
+   * Compress camera/gallery image client-side to ~80-150KB JPEG before Drive upload.
+   */
+  async function compressImageToBase64(file, maxWidth = 1024, quality = 0.72) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read image."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Invalid image file."));
+        img.onload = () => {
+          const scale = Math.min(1, maxWidth / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", quality);
+          const base64 = dataUrl.split(",")[1] || "";
+          resolve({ base64, dataUrl, mimeType: "image/jpeg" });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadPhoto(file, folder, fileName) {
+    const url = getSheetsUrl();
+    const pin = getGsPin();
+    if (!url || !pin) {
+      return { ok: false, error: "Set Google Sheets Web App URL & TEAM_PIN in Settings first." };
+    }
+    const compressed = await compressImageToBase64(file);
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "uploadPhoto",
+        pin,
+        folder: folder || "Items",
+        fileName: fileName || `popy-${Date.now()}.jpg`,
+        mimeType: compressed.mimeType,
+        dataBase64: compressed.base64,
+      }),
+    });
+    const data = await resp.json();
+    if (!data || !data.ok) return { ok: false, error: (data && data.error) || "Photo upload failed" };
+    return data;
+  }
+
   async function refreshAll(opts) {
     syncStatus.online = navigator.onLine;
     if (!navigator.onLine) {
@@ -705,7 +761,6 @@
       return { ok: false, offline: true };
     }
     if (fbDb && fbAuth && fbAuth.currentUser) {
-      // Pull one-shot fresh read and merge safely (never overwrite blindly)
       try {
         const remote = createEmptyState(cfg);
         await Promise.all(
@@ -713,11 +768,8 @@
             const snap = await fbDb.collection(col).get({ source: "server" });
             snap.forEach((doc) => {
               const d = doc.data() || {};
-              if (d._deleted) {
-                remote.deletedIds[col][doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
-              } else {
-                remote[col].push({ ...d, id: doc.id });
-              }
+              if (d._deleted) remote.deletedIds[col][doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
+              else remote[col].push({ ...d, id: doc.id });
             });
           })
         );
@@ -749,66 +801,82 @@
       entityId: String(entityId || ""),
       summary: String(summary || ""),
     };
-    const nextLog = [entry, ...state.auditLog].slice(0, 500);
-    return nextLog;
+    return [entry, ...state.auditLog].slice(0, 500);
   }
 
   function upsertRecord(col, record, auditSummary, extraItemUpdates) {
     const ts = nowIso();
-    const cleanRec = { ...record, updatedAt: ts };
-    const existingIdx = state[col].findIndex((r) => r.id === cleanRec.id);
+    const withSummary =
+      col === "bills" || col === "estimates" || col === "purchases"
+        ? { ...record, itemsSummary: buildItemsSummary(record.items), updatedAt: ts }
+        : { ...record, updatedAt: ts };
+    const existingIdx = state[col].findIndex((r) => r.id === withSummary.id);
     const list = state[col].slice();
-    if (existingIdx >= 0) list[existingIdx] = cleanRec;
-    else list.unshift(cleanRec);
+    if (existingIdx >= 0) list[existingIdx] = withSummary;
+    else list.unshift(withSummary);
 
     const nextDel = { ...state.deletedIds[col] };
-    delete nextDel[cleanRec.id];
+    delete nextDel[withSummary.id];
+    const nextItems = extraItemUpdates && extraItemUpdates.items ? extraItemUpdates.items : state.items;
+    const changedItems = extraItemUpdates && extraItemUpdates.changedItems ? extraItemUpdates.changedItems : [];
 
-    let nextItems = state.items;
-    let changedItems = [];
-    if (extraItemUpdates && extraItemUpdates.items) {
-      nextItems = extraItemUpdates.items;
-      changedItems = extraItemUpdates.changedItems || [];
-    }
-
-    const nextState = {
+    saveLocal({
       ...state,
       [col]: list,
       items: col === "items" ? list : nextItems,
       deletedIds: { ...state.deletedIds, [col]: nextDel },
       auditLog: auditSummary
-        ? addAuditEntry(existingIdx >= 0 ? "UPDATE" : "CREATE", col, cleanRec.id, auditSummary)
+        ? addAuditEntry(existingIdx >= 0 ? "UPDATE" : "CREATE", col, withSummary.id, auditSummary)
         : state.auditLog,
-    };
-    saveLocal(nextState);
+    });
 
-    pushRecordToFirestore(col, cleanRec);
+    pushRecordToFirestore(col, withSummary);
     changedItems.forEach((it) => pushRecordToFirestore("items", it));
     pushConfigToFirestore();
     syncWithSheets({ silentIfNoPin: true });
-    return cleanRec;
+    return withSummary;
+  }
+
+  /**
+   * Batch upsert multiple records with ONE single Google Sheets sync call.
+   */
+  function batchUpsertRecords(col, records, auditSummary) {
+    const ts = nowIso();
+    const list = state[col].slice();
+    const nextDel = { ...state.deletedIds[col] };
+    const stamped = (Array.isArray(records) ? records : []).map((r) => ({ ...r, updatedAt: ts }));
+    stamped.forEach((rec) => {
+      const idx = list.findIndex((x) => x.id === rec.id);
+      if (idx >= 0) list[idx] = rec;
+      else list.unshift(rec);
+      delete nextDel[rec.id];
+    });
+    saveLocal({
+      ...state,
+      [col]: list,
+      deletedIds: { ...state.deletedIds, [col]: nextDel },
+      auditLog: auditSummary ? addAuditEntry("BATCH", col, "bulk", auditSummary) : state.auditLog,
+    });
+    stamped.forEach((rec) => pushRecordToFirestore(col, rec));
+    pushConfigToFirestore();
+    syncWithSheets({ silentIfNoPin: true });
+    return stamped;
   }
 
   function deleteRecord(col, id, auditSummary, extraItemUpdates) {
     const ts = nowIso();
     const nextDel = { ...state.deletedIds[col], [id]: { deletedAt: ts } };
     const nextList = state[col].filter((r) => r.id !== id);
-    let nextItems = state.items;
-    let changedItems = [];
-    if (extraItemUpdates && extraItemUpdates.items) {
-      nextItems = extraItemUpdates.items;
-      changedItems = extraItemUpdates.changedItems || [];
-    }
+    const nextItems = extraItemUpdates && extraItemUpdates.items ? extraItemUpdates.items : state.items;
+    const changedItems = extraItemUpdates && extraItemUpdates.changedItems ? extraItemUpdates.changedItems : [];
 
-    const nextState = {
+    saveLocal({
       ...state,
       [col]: nextList,
       items: col === "items" ? nextList : nextItems,
       deletedIds: { ...state.deletedIds, [col]: nextDel },
       auditLog: auditSummary ? addAuditEntry("DELETE", col, id, auditSummary) : state.auditLog,
-    };
-    saveLocal(nextState);
-
+    });
     pushTombstoneToFirestore(col, id, ts);
     changedItems.forEach((it) => pushRecordToFirestore("items", it));
     pushConfigToFirestore();
@@ -816,95 +884,61 @@
   }
 
   function updateSettings(partialSettings) {
-    const nextSettings = {
-      ...state.settings,
-      ...partialSettings,
-      updatedAt: nowIso(),
-    };
-    const nextState = {
+    const nextSettings = { ...state.settings, ...partialSettings, updatedAt: nowIso() };
+    saveLocal({
       ...state,
       settings: nextSettings,
       auditLog: addAuditEntry("SETTINGS", "settings", "app", "Updated app settings"),
-    };
-    saveLocal(nextState);
+    });
     pushConfigToFirestore();
     syncWithSheets({ silentIfNoPin: true });
     return nextSettings;
   }
 
-  /**
-   * JSON Restore: ALWAYS merges with existing records, stamps fresh updatedAt
-   * so restored records cleanly override older delete tombstones, and immediately
-   * pushes to BOTH Firebase and Google Sheets.
-   */
   async function restoreFromJson(parsed) {
     const ts = nowIso();
     const incoming = createEmptyState(cfg);
     COLLECTIONS.forEach((col) => {
       if (Array.isArray(parsed[col])) {
-        incoming[col] = parsed[col]
-          .filter((r) => r && r.id)
-          .map((r) => ({ ...r, updatedAt: ts }));
+        incoming[col] = parsed[col].filter((r) => r && r.id).map((r) => ({ ...r, updatedAt: ts }));
       }
     });
     if (parsed.settings && typeof parsed.settings === "object") {
       incoming.settings = { ...parsed.settings, updatedAt: ts };
     }
-    if (Array.isArray(parsed.auditLog)) {
-      incoming.auditLog = parsed.auditLog;
-    }
-
+    if (Array.isArray(parsed.auditLog)) incoming.auditLog = parsed.auditLog;
     const merged = mergeStates(state, incoming, cfg);
     merged.auditLog = addAuditEntry("RESTORE", "backup", "json", "Merged JSON backup restore");
     saveLocal(merged);
-
     await pushAllToFirestore();
     await syncWithSheets({ silentIfNoPin: false });
     return merged;
   }
 
   function exportJson() {
-    return JSON.stringify(
-      {
-        app: "POPY ELECTRICALS",
-        exportedAt: nowIso(),
-        version: 1,
-        ...state,
-      },
-      null,
-      2
-    );
+    return JSON.stringify({ app: "POPY ELECTRICALS", exportedAt: nowIso(), version: 2, ...state }, null, 2);
   }
 
   function exportBillsCsv() {
-    const headers = [
-      "billNo",
-      "date",
-      "customerName",
-      "customerPhone",
-      "subtotal",
-      "discountAmount",
-      "taxEnabled",
-      "cgst",
-      "sgst",
-      "total",
-      "paidAmount",
-      "balanceDue",
-      "paymentMethod",
-      "status",
-      "note",
-    ];
-    return rowsToCsv(headers, state.bills);
+    return rowsToCsv(
+      ["billNo", "date", "customerName", "customerPhone", "itemsSummary", "subtotal", "discountAmount", "taxEnabled", "cgst", "sgst", "total", "paidAmount", "balanceDue", "paymentMethod", "status", "photoUrl", "note"],
+      state.bills
+    );
+  }
+
+  function exportPurchasesCsv() {
+    return rowsToCsv(
+      ["purchaseNo", "supplierBillNo", "date", "supplierName", "supplierPhone", "itemsSummary", "subtotal", "discountAmount", "taxEnabled", "cgst", "sgst", "total", "paidAmount", "balanceDue", "paymentMethod", "status", "photoUrl", "note"],
+      state.purchases
+    );
   }
 
   function exportItemsCsv() {
-    const headers = ["sku", "name", "category", "unit", "mrp", "price", "stock", "lowStock", "gstRate"];
-    return rowsToCsv(headers, state.items);
+    return rowsToCsv(["sku", "name", "category", "unit", "mrp", "price", "stock", "lowStock", "gstRate", "warranty", "photoUrl"], state.items);
   }
 
   function exportExpensesCsv() {
-    const headers = ["date", "category", "title", "amount", "paymentMethod", "note"];
-    return rowsToCsv(headers, state.expenses);
+    return rowsToCsv(["date", "category", "title", "amount", "paymentMethod", "note"], state.expenses);
   }
 
   window.addEventListener("online", () => {
@@ -939,19 +973,24 @@
     getEffectivePinHash,
     setLocalDevicePin,
     verifyDevicePin,
+    changeLocalDevicePin,
     getLockoutInfo,
     recordFailedPinAttempt,
     clearLockout,
     getSheetsUrl,
     upsertRecord,
+    batchUpsertRecords,
     deleteRecord,
     updateSettings,
     refreshAll,
     syncWithSheets,
     pushAllToFirestore,
     restoreFromJson,
+    uploadPhoto,
+    compressImageToBase64,
     exportJson,
     exportBillsCsv,
+    exportPurchasesCsv,
     exportItemsCsv,
     exportExpensesCsv,
     sha256Hex,

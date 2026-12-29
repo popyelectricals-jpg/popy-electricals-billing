@@ -65,6 +65,48 @@
     return out;
   }
 
+  /**
+   * Smart normalizer for messy imported Sheet rows:
+   * - If `name` is empty and `id` holds the item name (e.g. "SUJATA-SUPERMIX MIXI"), copy to `name`.
+   * - If `price` is 0 and `sku` holds a price string (e.g. "INR 6600.00"), extract numeric price & clear `sku`.
+   */
+  function normalizeItemRecord(raw) {
+    if (!raw || typeof raw !== "object") return raw;
+    const rec = { ...raw };
+    const idStr = String(rec.id || "").trim();
+    const nameStr = String(rec.name || "").trim();
+    const skuStr = String(rec.sku || "").trim();
+    let price = Number(rec.price || 0);
+    let mrp = Number(rec.mrp || 0);
+
+    // If name is blank and id looks like a real product name, use id (or id + name if name had extra note)
+    if (!nameStr && idStr && !/^sheet-|^item-/i.test(idStr)) {
+      rec.name = idStr;
+    } else if (nameStr && idStr && !/^sheet-|^item-/i.test(idStr) && nameStr.length < 40 && /^[\w\s\-.()/&+]+$/.test(idStr)) {
+      // Combine only when sheet had a split name like id="CABLE" + name="1.5mm"
+      if (skuStr.match(/^(?:INR|RS\.?|₹)\s*[\d,]/i) && !nameStr.toLowerCase().includes(idStr.toLowerCase())) {
+        rec.name = (idStr + " " + nameStr).trim();
+      }
+    }
+
+    // Parse price stuck in `sku` column (e.g. "INR 6600.00")
+    const priceMatch = skuStr.match(/^(?:INR|RS\.?|₹)\s*([\d,]+(?:\.\d+)?)$/i);
+    if (priceMatch) {
+      const parsed = Number(priceMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        if (price <= 0) price = parsed;
+        if (mrp <= 0) mrp = parsed;
+      }
+      rec.sku = "";
+    }
+
+    rec.price = price;
+    rec.mrp = mrp;
+    if (!rec.unit) rec.unit = "pcs";
+    if (!rec.category) rec.category = "General";
+    return rec;
+  }
+
   function mergeRecords(localList, remoteList, localDeleted, remoteDeleted) {
     const deletedIds = mergeTombstones(localDeleted, remoteDeleted);
     const byId = new Map();
@@ -297,6 +339,7 @@
     parseTs,
     buildItemsSummary,
     computeWarrantyUntil,
+    normalizeItemRecord,
     mergeTombstones,
     mergeRecords,
     mergeAuditLog,
@@ -673,7 +716,7 @@
         bills: (data.bills && data.bills.records) || [],
         estimates: (data.estimates && data.estimates.records) || [],
         purchases: (data.purchases && data.purchases.records) || [],
-        items: (data.items && data.items.records) || [],
+        items: ((data.items && data.items.records) || []).map(normalizeItemRecord),
         expenses: (data.expenses && data.expenses.records) || [],
         auditLog: (data.auditLog && data.auditLog.records) || [],
         deletedIds: {
@@ -915,6 +958,67 @@
     return merged;
   }
 
+  function isAdminUser() {
+    return String(syncStatus.userEmail || "").toLowerCase() === "popyelectricals@gmail.com";
+  }
+
+  async function listAllowedUsers() {
+    if (!fbDb || !fbAuth || !fbAuth.currentUser) return [];
+    const snap = await fbDb.collection("allowedUsers").get({ source: "server" });
+    const out = [];
+    snap.forEach((doc) => out.push({ email: doc.id, ...(doc.data() || {}) }));
+    return out.sort((a, b) => String(a.email).localeCompare(String(b.email)));
+  }
+
+  async function addStaffUser(email, password, name) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail || !password || String(password).length < 6) {
+      return { ok: false, error: "Valid email and 6+ character password required." };
+    }
+    if (!isAdminUser()) return { ok: false, error: "Only owner account can add staff." };
+    try {
+      // Use a secondary Firebase App instance so the owner stays signed in!
+      const secName = "popy-staff-creator";
+      const existing = window.firebase.apps.find((a) => a.name === secName);
+      const secApp = existing || window.firebase.initializeApp(cfg.firebase, secName);
+      const secAuth = secApp.auth();
+      try {
+        await secAuth.createUserWithEmailAndPassword(cleanEmail, String(password));
+      } catch (authErr) {
+        if (!authErr || authErr.code !== "auth/email-already-in-use") throw authErr;
+      } finally {
+        await secAuth.signOut().catch(() => {});
+      }
+      await fbDb.collection("allowedUsers").doc(cleanEmail).set(
+        {
+          email: cleanEmail,
+          name: String(name || "").trim(),
+          role: "staff",
+          active: true,
+          updatedAt: nowIso(),
+        },
+        { merge: true }
+      );
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+
+  async function setStaffActive(email, active) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!fbDb || !isAdminUser() || !cleanEmail) return { ok: false, error: "Not authorized." };
+    try {
+      await fbDb.collection("allowedUsers").doc(cleanEmail).set(
+        { active: Boolean(active), updatedAt: nowIso() },
+        { merge: true }
+      );
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
+  }
+
   function exportJson() {
     return JSON.stringify({ app: "POPY ELECTRICALS", exportedAt: nowIso(), version: 2, ...state }, null, 2);
   }
@@ -989,6 +1093,10 @@
     uploadPhoto,
     compressImageToBase64,
     exportJson,
+    isAdminUser,
+    listAllowedUsers,
+    addStaffUser,
+    setStaffActive,
     exportBillsCsv,
     exportPurchasesCsv,
     exportItemsCsv,

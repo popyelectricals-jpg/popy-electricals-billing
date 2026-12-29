@@ -1486,6 +1486,21 @@
         </div>
         <button id="chgPinBtn" class="btn btn-secondary btn-sm" style="margin-top:8px;margin-bottom:14px" type="button">Update Lock PIN</button>
 
+        ${
+          DB.isAdminUser()
+            ? `<hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
+               <h4 style="margin:0 0 6px">Team Access (Owner Only)</h4>
+               <p class="muted" style="margin:0 0 8px">Add staff accounts or 1-tap Disable to instantly kill access — no code editing needed.</p>
+               <div class="field"><input id="newStaffName" class="input" placeholder="Staff Name (optional)" /></div>
+               <div class="row-2" style="margin-bottom:8px">
+                 <input id="newStaffEmail" class="input" type="email" placeholder="staff@email.com" />
+                 <input id="newStaffPass" class="input" type="password" placeholder="Password (6+)" />
+               </div>
+               <button id="addStaffBtn" class="btn btn-navy btn-sm" style="margin-bottom:10px" type="button">+ Add Staff User</button>
+               <div id="staffListWrap" class="muted">Loading team list…</div>`
+            : ""
+        }
+
         <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
           <button id="expBillsCsv" class="btn btn-secondary btn-sm" type="button">Bills CSV</button>
@@ -1532,6 +1547,54 @@
         showToast("Device Lock PIN updated!");
       } else showToast(res.error);
     });
+
+    if (DB.isAdminUser()) {
+      const loadStaff = async () => {
+        const wrap = $("#staffListWrap");
+        if (!wrap) return;
+        try {
+          const users = await DB.listAllowedUsers();
+          wrap.innerHTML = users.length
+            ? users.map((u) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)">
+                  <div>
+                    <div style="font-weight:700;color:var(--text);font-size:13px">${esc(u.name || u.email)}</div>
+                    <div class="muted">${esc(u.email)} · ${u.active ? '<span style="color:#4ade80">Active</span>' : '<span style="color:#fca5a5">Blocked</span>'}</div>
+                  </div>
+                  <button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button>
+                </div>`).join("")
+            : `<div class="muted">No staff added yet.</div>`;
+          wrap.querySelectorAll("[data-toggle-staff]").forEach((btn) =>
+            btn.addEventListener("click", async () => {
+              const res = await DB.setStaffActive(btn.dataset.toggleStaff, btn.dataset.nextActive === "1");
+              showToast(res.ok ? "Access updated immediately!" : res.error);
+              loadStaff();
+            })
+          );
+        } catch (e) {
+          wrap.textContent = "Could not load team list (publish updated firestore.rules first).";
+        }
+      };
+      loadStaff();
+      $("#addStaffBtn").addEventListener("click", async () => {
+        const email = $("#newStaffEmail").value.trim();
+        const pass = $("#newStaffPass").value;
+        const name = $("#newStaffName").value.trim();
+        const btn = $("#addStaffBtn");
+        btn.disabled = true;
+        btn.textContent = "Adding…";
+        const res = await DB.addStaffUser(email, pass, name);
+        btn.disabled = false;
+        btn.textContent = "+ Add Staff User";
+        if (res.ok) {
+          $("#newStaffName").value = "";
+          $("#newStaffEmail").value = "";
+          $("#newStaffPass").value = "";
+          showToast(`Added ${email}!`);
+          loadStaff();
+        } else showToast(res.error);
+      });
+    }
 
     $("#expBillsCsv").addEventListener("click", () => downloadFile(DB.exportBillsCsv(), `popy-bills-${todayStr()}.csv`, "text/csv;charset=utf-8"));
     $("#expPurCsv").addEventListener("click", () => downloadFile(DB.exportPurchasesCsv(), `popy-purchases-${todayStr()}.csv`, "text/csv;charset=utf-8"));

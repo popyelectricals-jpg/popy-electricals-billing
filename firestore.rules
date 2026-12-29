@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Strict allowlist:
+    // 1. User MUST be signed in with Firebase Email/Password (no anonymous access).
+    // 2. Add authorized staff/owner emails in allowedEmails() below OR add their UID
+    //    as a document at /allowedUsers/{uid} in Firestore Console.
+    // 3. To INSTANTLY KILL ACCESS for any person:
+    //    Firebase Console -> Authentication -> Users -> Disable/Delete that user.
+    function allowedEmails() {
+      return [
+        // Replace / add your allowed staff & owner emails here (lowercase):
+        // "owner@example.com",
+        // "staff1@example.com"
+      ];
+    }
+
+    function isAllowedUser() {
+      return request.auth != null
+        && (
+          (request.auth.token.email != null
+            && request.auth.token.email.lower() in allowedEmails())
+          || exists(/databases/$(database)/documents/allowedUsers/$(request.auth.uid))
+        );
+    }
+
+    // Main billing & inventory collections
+    match /bills/{billId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /estimates/{estimateId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /items/{itemId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /expenses/{expenseId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /auditLog/{logId} {
+      allow read, write: if isAllowedUser();
+    }
+    match /config/{docId} {
+      allow read, write: if isAllowedUser();
+    }
+
+    // Allow users to check only their own allowlist doc (managed strictly via Firebase Console)
+    match /allowedUsers/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

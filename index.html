@@ -13,7 +13,6 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <!-- Header -->
     <header class="app-header">
       <div class="brand-wrap">
         <img src="logo.png" alt="POPY ELECTRICALS" class="brand-logo" />
@@ -33,46 +32,35 @@
       </div>
     </header>
 
-    <!-- Main View -->
     <main class="app-main" id="appMain"></main>
 
-    <!-- Bottom Navigation -->
     <nav class="bottom-nav" aria-label="Primary Navigation">
       <button class="nav-btn active" data-tab="dashboard" type="button">
-        <span class="ico">📊</span><span>Dashboard</span>
+        <span class="ico">📊</span><span>Home</span>
       </button>
-      <button class="nav-btn" data-tab="bills" type="button">
-        <span class="ico">🧾</span><span>Bills</span>
+      <button class="nav-btn" data-tab="sales" type="button">
+        <span class="ico">🧾</span><span>Sales</span>
       </button>
-      <button class="nav-btn" data-tab="estimates" type="button">
-        <span class="ico">📋</span><span>Estimates</span>
+      <button class="nav-btn" data-tab="stock" type="button">
+        <span class="ico">📦</span><span>Stock</span>
       </button>
-      <button class="nav-btn" data-tab="items" type="button">
-        <span class="ico">📦</span><span>Items</span>
+      <button class="nav-btn" data-tab="reports" type="button">
+        <span class="ico">📈</span><span>Reports</span>
       </button>
       <button class="nav-btn" data-tab="expenses" type="button">
         <span class="ico">💸</span><span>Expenses</span>
       </button>
     </nav>
 
-    <!-- Modal Root -->
     <div id="modalRoot"></div>
-
-    <!-- Auth / Device PIN Gate -->
     <div id="gateOverlay" class="gate-overlay hidden"></div>
-
-    <!-- Toast -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-    <!-- Print Invoice Root -->
     <div id="printArea"></div>
 
-    <!-- Firebase Compat SDKs (Email/Password Auth + Firestore) -->
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <!-- App Modules -->
     <script src="config.js"></script>
     <script src="db.js"></script>
     <script src="app.js"></script>

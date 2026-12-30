@@ -224,10 +224,12 @@
         const stock = Number(it.stock || 0);
         const lowStock = Number(it.lowStock || 0);
         const sold30 = Math.round((soldMap[it.id] || 0) * 100) / 100;
-        const isLow = stock <= lowStock;
+        // Bug Fix v5: Don't falsely flag 403 un-configured items with stock=0 & lowStock=0!
+        const isLow = stock < 0 || (lowStock > 0 && stock <= lowStock);
+        const isFastDepleting = sold30 > 0 && stock <= sold30;
         const target = Math.max(lowStock * 2, sold30);
         const suggestedQty = Math.max(0, Math.ceil(target - stock));
-        const priority = isLow && sold30 > 0 ? "Urgent" : isLow ? "Reorder" : sold30 >= stock && sold30 > 0 ? "Watch" : "";
+        const priority = isLow && sold30 > 0 ? "Urgent" : isLow ? "Reorder" : isFastDepleting ? "Watch" : "";
         return { ...it, sold30, isLow, suggestedQty, priority };
       })
       .filter((x) => x.isLow || x.priority === "Watch")
@@ -238,6 +240,32 @@
         if (b.sold30 !== a.sold30) return b.sold30 - a.sold30;
         return Number(a.stock || 0) - Number(b.stock || 0);
       });
+  }
+
+  /**
+   * Convert a rupee amount into Indian English words (e.g. 3080 -> "Rupees Three Thousand Eighty Only").
+   */
+  function numberToIndianWords(amount) {
+    const num = Math.round(Number(amount || 0));
+    if (!Number.isFinite(num) || num <= 0) return "Rupees Zero Only";
+    const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+    const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+    const twoDigits = (n) => (n < 20 ? ones[n] : tens[Math.floor(n / 10)] + (n % 10 ? " " + ones[n % 10] : ""));
+    const threeDigits = (n) => {
+      const h = Math.floor(n / 100);
+      const r = n % 100;
+      return (h ? ones[h] + " Hundred" + (r ? " " : "") : "") + (r ? twoDigits(r) : "");
+    };
+    let n = num;
+    const parts = [];
+    const crore = Math.floor(n / 10000000); n %= 10000000;
+    const lakh = Math.floor(n / 100000); n %= 100000;
+    const thousand = Math.floor(n / 1000); n %= 1000;
+    if (crore) parts.push(threeDigits(crore) + " Crore");
+    if (lakh) parts.push(twoDigits(lakh) + " Lakh");
+    if (thousand) parts.push(twoDigits(thousand) + " Thousand");
+    if (n) parts.push(threeDigits(n));
+    return "Rupees " + parts.join(" ") + " Only";
   }
 
   function defaultSettingsFromConfig(cfg) {
@@ -253,6 +281,8 @@
       estimatePrefix: b.estimatePrefix || "EST",
       purchasePrefix: "PUR",
       defaultNote: b.defaultNote || "Thank you for shopping with POPY ELECTRICALS. Regards!",
+      gstin: "",
+      termsText: "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.",
       taxEnabled: Boolean(t.enabled),
       gstRate: Number(t.gstRate || 18),
       upiId: p.upiId || "",
@@ -351,6 +381,7 @@
     computePurchaseStockDeltas,
     applyStockDeltas,
     rankLowStockItems,
+    numberToIndianWords,
     normalizeState,
     createEmptyState,
     rowsToCsv,

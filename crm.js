@@ -109,9 +109,23 @@
         `
       );
 
+      const syncPartyFields = () => {
+        const n = document.getElementById("pName");
+        if (!n) return;
+        party.name = n.value.trim();
+        party.phone = document.getElementById("pPhone").value.trim();
+        party[isSup ? "category" : "type"] = document.getElementById("pMeta").value.trim() || (isSup ? "Wholesale" : "Retail");
+        party.gstin = document.getElementById("pGstin").value.trim().toUpperCase();
+        party.address = document.getElementById("pAddr").value.trim();
+        party.openingBalance = Number(document.getElementById("pOpen").value || 0);
+        party.creditLimit = Number(document.getElementById("pLimit").value || 0);
+        party.note = document.getElementById("pNote").value.trim();
+      };
+
       const uploadPartyFiles = async (fileList) => {
         const files = Array.from(fileList || []);
         if (!files.length) return;
+        syncPartyFields();
         party.photoUrls = DB.normalizePhotos(party);
         for (const file of files) {
           ctx.showToast(`Uploading ${file.name}…`);
@@ -121,11 +135,15 @@
             party.photoUrl = party.photoUrls[0];
           } else ctx.showToast(res.error || "Upload failed");
         }
-        draw();
+        if (document.getElementById("pName")) {
+          syncPartyFields();
+          draw();
+        }
       };
       document.getElementById("pPhotoInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
       document.getElementById("pCamInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
       document.querySelectorAll("[data-p-rm-photo]").forEach((btn) => btn.addEventListener("click", () => {
+        syncPartyFields();
         party.photoUrls = DB.normalizePhotos(party);
         party.photoUrls.splice(Number(btn.dataset.pRmPhoto), 1);
         party.photoUrl = party.photoUrls[0] || "";
@@ -148,20 +166,14 @@
         });
       }
 
+      let partySaving = false;
       document.getElementById("savePartyBtn").addEventListener("click", () => {
-        const name = document.getElementById("pName").value.trim();
-        if (!name) return ctx.showToast("Name is required.");
-        const rec = {
-          ...party,
-          name,
-          phone: document.getElementById("pPhone").value.trim(),
-          [isSup ? "category" : "type"]: document.getElementById("pMeta").value.trim() || (isSup ? "Wholesale" : "Retail"),
-          gstin: document.getElementById("pGstin").value.trim().toUpperCase(),
-          address: document.getElementById("pAddr").value.trim(),
-          openingBalance: Number(document.getElementById("pOpen").value || 0),
-          creditLimit: Number(document.getElementById("pLimit").value || 0),
-          note: document.getElementById("pNote").value.trim(),
-        };
+        if (partySaving) return;
+        syncPartyFields();
+        if (!party.name) return ctx.showToast("Name is required.");
+        partySaving = true;
+        document.getElementById("savePartyBtn").disabled = true;
+        const rec = { ...party };
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         DB.upsertRecord(col, rec, `${existing ? "Updated" : "Added"} ${partyType} ${rec.name}`);
         ctx.closeModal();
@@ -317,9 +329,20 @@
         `
       );
 
+      const syncPayFields = () => {
+        const d = document.getElementById("payDate");
+        if (!d) return;
+        pay.date = d.value || todayStr();
+        pay.amount = Number(document.getElementById("payAmt").value || 0);
+        pay.method = document.getElementById("payMethod").value;
+        pay.reference = document.getElementById("payRef").value.trim();
+        pay.note = document.getElementById("payNote").value.trim();
+      };
+
       const uploadPayFiles = async (fileList) => {
         const files = Array.from(fileList || []);
         if (!files.length) return;
+        syncPayFields();
         pay.photoUrls = DB.normalizePhotos(pay);
         for (const file of files) {
           ctx.showToast(`Uploading ${file.name}…`);
@@ -329,11 +352,15 @@
             pay.photoUrl = pay.photoUrls[0];
           } else ctx.showToast(res.error || "Upload failed");
         }
-        draw();
+        if (document.getElementById("payDate")) {
+          syncPayFields();
+          draw();
+        }
       };
       document.getElementById("payPhotoInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
       document.getElementById("payCamInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
       document.querySelectorAll("[data-pay-rm-photo]").forEach((btn) => btn.addEventListener("click", () => {
+        syncPayFields();
         pay.photoUrls = DB.normalizePhotos(pay);
         pay.photoUrls.splice(Number(btn.dataset.payRmPhoto), 1);
         pay.photoUrl = pay.photoUrls[0] || "";
@@ -485,8 +512,10 @@
     });
   }
 
-  function openPartyLedgerModal(party, partyType, ctx) {
+  function openPartyLedgerModal(partyInput, partyType, ctx) {
     const isSup = partyType === "supplier";
+    const col = isSup ? "suppliers" : "customers";
+    const party = (partyInput && partyInput.id && (DB.getState()[col] || []).find((x) => x.id === partyInput.id)) || partyInput;
     const s = DB.getState().settings || {};
     const ledger = DB.computePartyLedger(party, partyType, DB.getState());
     const waPh = normWaPhone(party.phone);

@@ -982,6 +982,7 @@
   let pendingSyncAfterFlight = false;
   let syncDebounceTimer = null;
   let storageWarningShown = false;
+  let sheetsPinRejected = false;
 
   function loadLocal() {
     try {
@@ -1027,8 +1028,11 @@
 
   function setGsPin(pin) {
     try {
-      if (pin) localStorage.setItem(GS_PIN_KEY, String(pin).trim());
+      const next = String(pin || "").trim();
+      const prev = localStorage.getItem(GS_PIN_KEY) || "";
+      if (next) localStorage.setItem(GS_PIN_KEY, next);
       else localStorage.removeItem(GS_PIN_KEY);
+      if (next !== prev) sheetsPinRejected = false;
     } catch (e) {}
   }
 
@@ -1372,6 +1376,10 @@
       if (!opts.silentIfNoPin && needsGsPinHandler) needsGsPinHandler();
       return { ok: false, needsPin: true, error: syncStatus.sheetsError };
     }
+    if (sheetsPinRejected && !opts.force) {
+      return { ok: false, skipped: true, pinRejected: true, error: syncStatus.sheetsError };
+    }
+    if (opts.force) sheetsPinRejected = false;
     if (syncInFlight) {
       pendingSyncAfterFlight = true;
       return syncInFlight;
@@ -1405,8 +1413,12 @@
         if (!data || !data.ok) {
           syncStatus.sheetsConnected = false;
           syncStatus.sheetsError = (data && data.error) || "Sheets sync failed";
+          if ((data && data.locked) || /invalid\s+team_pin|team_pin\s+is\s+not\s+configured/i.test(syncStatus.sheetsError)) {
+            sheetsPinRejected = true;
+          }
           return { ok: false, error: syncStatus.sheetsError, locked: Boolean(data && data.locked) };
         }
+        sheetsPinRejected = false;
 
         const remoteState = {
           bills: (data.bills && data.bills.records) || [],
@@ -1863,6 +1875,7 @@
     signOutUser,
     getGsPin,
     setGsPin,
+    isSheetsPinRejected: () => sheetsPinRejected,
     getEffectivePinHash,
     setLocalDevicePin,
     verifyDevicePin,

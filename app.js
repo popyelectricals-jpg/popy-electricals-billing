@@ -2283,7 +2283,20 @@
   function render() {
     updateHeaderStatus();
     const state = DB.getState();
-    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
+    document.querySelectorAll(".nav-btn").forEach((b) => {
+      const go = b.dataset.go;
+      let isAct = false;
+      if (go === "estimates") isAct = activeTab === "sales" && salesSub === "estimates";
+      else if (go === "bills") isAct = activeTab === "sales" && salesSub === "bills";
+      else if (go === "udhar") isAct = activeTab === "sales" && salesSub === "udhar";
+      else if (go === "warranty") isAct = activeTab === "sales" && salesSub === "warranty";
+      else if (go === "items") isAct = activeTab === "stock" && stockSub === "items";
+      else if (go === "purchases") isAct = activeTab === "stock" && stockSub === "purchases";
+      else if (go === "suppliers") isAct = activeTab === "stock" && stockSub === "suppliers";
+      else if (go === "reorder") isAct = activeTab === "stock" && stockSub === "reorder";
+      else isAct = b.dataset.tab === activeTab;
+      b.classList.toggle("active", isAct);
+    });
     const main = $("#appMain");
     if (activeTab === "dashboard") main.innerHTML = renderDashboard(state);
     else if (activeTab === "sales") main.innerHTML = renderSalesTab(state);
@@ -2487,7 +2500,21 @@
 
   function init() {
     document.querySelectorAll(".nav-btn").forEach((btn) =>
-      btn.addEventListener("click", () => { activeTab = btn.dataset.tab; render(); })
+      btn.addEventListener("click", () => {
+        const go = btn.dataset.go;
+        if (go === "paylink") return openCustomPaymentLinkModal();
+        if (go === "settings") return openSettings("general");
+        if (go === "estimates") { activeTab = "sales"; salesSub = "estimates"; }
+        else if (go === "bills") { activeTab = "sales"; salesSub = "bills"; }
+        else if (go === "udhar") { activeTab = "sales"; salesSub = "udhar"; }
+        else if (go === "warranty") { activeTab = "sales"; salesSub = "warranty"; }
+        else if (go === "items") { activeTab = "stock"; stockSub = "items"; }
+        else if (go === "purchases") { activeTab = "stock"; stockSub = "purchases"; }
+        else if (go === "suppliers") { activeTab = "stock"; stockSub = "suppliers"; }
+        else if (go === "reorder") { activeTab = "stock"; stockSub = "reorder"; }
+        else if (btn.dataset.tab) activeTab = btn.dataset.tab;
+        render();
+      })
     );
     $("#settingsBtn").addEventListener("click", openSettings);
     $("#statusPill").addEventListener("click", openSyncHealthModal);

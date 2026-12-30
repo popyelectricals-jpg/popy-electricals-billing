@@ -509,14 +509,14 @@
           <button id="plEditBtn" class="btn btn-secondary btn-sm" type="button">Edit Details</button>
         </div>
 
-        <div style="max-height:50vh;overflow-y:auto">
+        <div style="margin-top:4px">
           ${ledger.timeline.length ? ledger.timeline.slice().reverse().map((ev) => {
             const doc = ev.doc;
             const pay = ev.payment;
             const photo = (doc && doc.photoUrl) || (pay && pay.photoUrl) || "";
             return `
               <details class="card" style="padding:10px;margin-bottom:8px;background:var(--bg)">
-                <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;list-style:none">
+                <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px">
                   <div>
                     <div style="font-weight:700;font-size:13px">${esc(ev.title)}</div>
                     <div class="muted">${ev.date === "0000-00-00" ? "Opening" : esc(ev.date)} ${photo ? "· 📷 Proof" : ""}</div>
@@ -556,7 +556,10 @@
       document.getElementById("plPngBtn").addEventListener("click", () => openStatementPngModal(party, partyType, ledger, ctx));
     }
     document.getElementById("plWaBtn").addEventListener("click", () => {
-      const msg = encodeURIComponent(`Hello ${party.name}, account summary from *${s.businessName || "POPY ELECTRICALS"}*:\nTotal ${isSup ? "Bills" : "Billed"}: ${fmtMoney(ledger.totalBilled)}\nPaid: ${fmtMoney(ledger.totalPaid)}\n*Balance: ${fmtMoney(ledger.balanceDue)}*\nThank you!`);
+      const upiLine = !isSup && s.upiId && ledger.balanceDue > 0
+        ? `\n\nPay via UPI (${s.upiId}):\nupi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.upiName || s.businessName || "POPY ELECTRICALS")}&am=${Number(ledger.balanceDue).toFixed(2)}&cu=INR`
+        : "";
+      const msg = encodeURIComponent(`Hello ${party.name}, account summary from *${s.businessName || "POPY ELECTRICALS"}*:\nTotal ${isSup ? "Bills" : "Billed"}: ${fmtMoney(ledger.totalBilled)}\nPaid: ${fmtMoney(ledger.totalPaid)}\n*Balance: ${fmtMoney(ledger.balanceDue)}*${upiLine}\nThank you!`);
       window.open(waPh ? `https://wa.me/${waPh}?text=${msg}` : `https://wa.me/?text=${msg}`, "_blank", "noopener");
     });
     document.getElementById("plEditBtn").addEventListener("click", () => openPartyEditor(partyType, party, ctx));

@@ -380,7 +380,7 @@
             ? `
               <div class="field">
                 <label for="gatePinInput">Enter Device Lock PIN</label>
-                <input id="gatePinInput" class="input" type="password" inputmode="numeric" placeholder="Enter PIN" ${isLocked ? "disabled" : ""} />
+                <input id="gatePinInput" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="Enter PIN" ${isLocked ? "disabled" : ""} />
               </div>
               <div id="gateErr" class="err-text">${isLocked ? `Locked for ${lock.remainingSeconds}s after wrong attempts.` : ""}</div>
               <button id="gateUnlockBtn" class="btn btn-primary" style="width:100%" type="button" ${isLocked ? "disabled" : ""}>Unlock Counter</button>
@@ -388,7 +388,7 @@
             : `
               <div class="field">
                 <label for="newPinInput">Set Device Lock PIN (asked on every refresh)</label>
-                <input id="newPinInput" class="input" type="password" inputmode="numeric" placeholder="Choose 4–8 digit PIN" />
+                <input id="newPinInput" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="Choose 4–8 digit PIN" />
               </div>
               <button id="setPinBtn" class="btn btn-primary" style="width:100%;margin-bottom:8px" type="button">Save PIN & Enter</button>
             `
@@ -466,7 +466,7 @@
         <p class="muted" style="margin-top:0">${DB.isAdminUser() ? "Save <b>TEAM_PIN</b> once to your private Firestore vault so every staff phone auto-loads it without typing!" : "Enter <b>TEAM_PIN</b> to sync with Google Sheets."}</p>
         <div class="field">
           <label for="gsPinPromptInput">TEAM_PIN</label>
-          <input id="gsPinPromptInput" class="input" type="password" placeholder="Enter TEAM_PIN" />
+          <input id="gsPinPromptInput" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Enter TEAM_PIN" />
         </div>
         <div class="row-2">
           <button id="gsPinSkipBtn" class="btn btn-secondary" type="button">Later</button>
@@ -1295,19 +1295,9 @@
 
     const makeBlankLine = () => ({ itemId: null, name: "", qty: 1, unit: "pcs", mrp: 0, price: 0, ...(isPur ? { sellPrice: "" } : {}), warranty: "" });
     const isBlankLine = (l) => !l || (!l.itemId && !String(l.name || "").trim() && Number(l.price || 0) === 0);
-    const ensureEmptyLines = () => {
-      const filled = doc.items.filter((l) => !isBlankLine(l));
-      const blanks = doc.items.filter(isBlankLine);
-      while (blanks.length < 2) blanks.push(makeBlankLine());
-      doc.items = filled.concat(blanks.slice(0, 2));
-    };
     const pushFilledLine = (lineObj) => {
-      const filled = doc.items.filter((l) => !isBlankLine(l));
-      filled.push(lineObj);
-      doc.items = filled;
-      ensureEmptyLines();
+      doc.items.push(lineObj);
     };
-    ensureEmptyLines();
 
     const renderBody = () => {
       const t = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount, doc.taxMode);
@@ -1320,13 +1310,13 @@
           </div>
           <div class="picker-wrap">
             <div class="row-2">
-              <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"} (type to search)</label><input id="docPartyName" class="input" autocomplete="off" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
-              <div class="field"><label>Phone</label><input id="docPartyPhone" class="input" type="tel" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
+              <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"} (type to search)</label><input id="docPartyName" name="popy_party_lookup" class="input" autocomplete="nope" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
+              <div class="field"><label>Phone</label><input id="docPartyPhone" name="popy_party_tel" class="input" type="tel" autocomplete="nope" data-lpignore="true" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
             </div>
             <div id="docPartyDropdown" class="picker-dropdown hidden" style="top:68px"></div>
           </div>
           <div id="creditWarnBanner"></div>
-          <div class="field"><label>Address (auto-filled from ${isPur ? "supplier" : "buyer"})</label><input id="docPartyAddr" class="input" placeholder="Address" value="${esc(isPur ? doc.supplierAddress || "" : doc.customerAddress || "")}" /></div>
+          <div class="field"><label>Address (auto-filled from ${isPur ? "supplier" : "buyer"})</label><input id="docPartyAddr" name="popy_party_loc" class="input" autocomplete="nope" spellcheck="false" data-lpignore="true" placeholder="Address" value="${esc(isPur ? doc.supplierAddress || "" : doc.customerAddress || "")}" /></div>
           ${isPur ? `<div class="field"><label>Supplier Invoice #</label><input id="docSupBillNo" class="input" value="${esc(doc.supplierBillNo || "")}" /></div>
             <div class="field"><label>Quick Bill Total (₹) — optional if you only attach bill photo</label><input id="docManualTotal" class="input" type="number" step="any" placeholder="Leave 0 when adding items below" value="${doc.manualTotal || ""}" /></div>` : ""}
           ${isEst ? `<div class="switch-row">
@@ -1343,7 +1333,7 @@
                   <span style="font-size:11px;font-weight:700;opacity:0.85;text-transform:none;letter-spacing:0">${allItems.length} in catalog</span>
                 </div>
                 <div class="picker-wrap">
-                  <input id="docItemSearch" class="input" placeholder="Search item name or SKU to add…" autocomplete="off" />
+                  <input id="docItemSearch" name="popy_item_lookup" class="input" placeholder="Search item name or SKU to add…" autocomplete="nope" spellcheck="false" data-lpignore="true" />
                   <div id="docItemDropdown" class="picker-dropdown hidden"></div>
                 </div>
                 <div class="add-items-actions">
@@ -1567,16 +1557,6 @@
             else doc.items[idx][f] = Number(inp.value || 0);
             refreshTotals();
           });
-          if (inp.dataset.lf === "name") {
-            inp.addEventListener("change", () => {
-              const blankCount = doc.items.filter(isBlankLine).length;
-              if (blankCount < 2) {
-                syncFields();
-                ensureEmptyLines();
-                renderBody();
-              }
-            });
-          }
         });
       });
 
@@ -1781,7 +1761,6 @@
         syncFields();
         doc.items = doc.items.filter((l) => !isBlankLine(l));
         if (!doc.items.length && !(isPur && doc.manualTotal > 0)) {
-          ensureEmptyLines();
           return showToast(isPur ? "Add an item OR enter Quick Bill Total." : "Add at least one item.");
         }
         doc.items = doc.items.map((l) => ({
@@ -2551,18 +2530,18 @@
           <div><b>Google Sheets:</b> ${status.sheetsConnected ? "Synced" : esc(status.sheetsError || "Not synced")}</div>
         </div>
         <div class="field"><label>Apps Script Web App URL (/exec)</label><input id="setGsUrl" class="input" value="${esc(s.sheetsWebAppUrl || (CFG.googleSheets && CFG.googleSheets.webAppUrl) || "")}" /></div>
-        <div class="field"><label>Sheets TEAM_PIN (saves to private Firestore Vault for owner)</label><input id="setGsPin" class="input" type="password" placeholder="Leave blank to keep" /></div>
+        <div class="field"><label>Sheets TEAM_PIN (saves to private Firestore Vault for owner)</label><input id="setGsPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Leave blank to keep" /></div>
         <button id="saveSyncBtn" class="btn btn-primary" style="width:100%;margin-bottom:12px" type="button">Save Sync Config</button>
 
         <h4 style="margin:10px 0 6px">Change Device Lock PIN</h4>
-        <div class="row-2"><input id="chgOldPin" class="input" type="password" inputmode="numeric" placeholder="Current PIN" /><input id="chgNewPin" class="input" type="password" inputmode="numeric" placeholder="New PIN (4+)" /></div>
+        <div class="row-2"><input id="chgOldPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="Current PIN" /><input id="chgNewPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="New PIN (4+)" /></div>
         <button id="chgPinBtn" class="btn btn-secondary btn-sm" style="margin-top:8px;margin-bottom:12px" type="button">Update Lock PIN</button>
 
         ${DB.isAdminUser() ? `
           <hr style="border:none;border-top:1px solid var(--border);margin:10px 0"/>
           <h4 style="margin:0 0 6px">Team Access (Owner Only)</h4>
           <div class="field"><input id="newStaffName" class="input" placeholder="Staff Name (optional)" /></div>
-          <div class="row-2" style="margin-bottom:8px"><input id="newStaffEmail" class="input" type="email" placeholder="staff@email.com" /><input id="newStaffPass" class="input" type="password" placeholder="Password (6+)" /></div>
+          <div class="row-2" style="margin-bottom:8px"><input id="newStaffEmail" class="input" type="email" autocomplete="off" data-lpignore="true" placeholder="staff@email.com" /><input id="newStaffPass" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Password (6+)" /></div>
           <button id="addStaffBtn" class="btn btn-navy btn-sm" style="margin-bottom:8px" type="button">+ Add Staff User</button>
           <div id="staffListWrap" class="muted">Loading team list…</div>
         ` : ""}

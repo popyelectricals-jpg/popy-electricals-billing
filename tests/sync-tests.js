@@ -330,4 +330,102 @@ test("25. Usage stats accurately count docs, sheets rows & unique Drive photos",
   assert.ok(u.localKb > 0);
 });
 
+test("26. reversePaymentFromDocs restores bill balance & edit (reverse+reallocate) has zero double-count", () => {
+  const party = { id: "c1", name: "Kiran", phone: "9876543210" };
+  const baseState = db.normalizeState({
+    bills: [{ id: "b1", billNo: "PE-001", date: "2026-12-20", customerId: "c1", total: 1000, paidAmount: 0, cashPaid: 0, upiPaid: 0, balanceDue: 1000, paymentMethod: "Unpaid", status: "Active" }],
+  });
+  const pay1 = { id: "p1", date: "2026-12-30", partyType: "customer", partyId: "c1", amount: 500, method: "Cash" };
+  const alloc1 = db.allocatePaymentToDocs(party, "customer", pay1, baseState);
+  const savedPay1 = { ...pay1, allocatedAmount: alloc1.allocatedAmount, allocations: alloc1.allocations };
+  assert.strictEqual(alloc1.updatedDocs[0].balanceDue, 500);
+  assert.strictEqual(alloc1.updatedDocs[0].cashPaid, 500);
+
+  // Reverse (Delete payment)
+  const afterState = db.normalizeState({ bills: alloc1.updatedDocs, payments: [savedPay1] });
+  const rev = db.reversePaymentFromDocs(savedPay1, afterState);
+  assert.strictEqual(rev.updatedDocs.length, 1);
+  assert.strictEqual(rev.updatedDocs[0].paidAmount, 0);
+  assert.strictEqual(rev.updatedDocs[0].cashPaid, 0);
+  assert.strictEqual(rev.updatedDocs[0].balanceDue, 1000);
+  assert.strictEqual(rev.updatedDocs[0].paymentMethod, "Unpaid");
+
+  // Re-allocate edited amount (₹500 -> ₹600)
+  const payEdited = { ...pay1, amount: 600, method: "UPI" };
+  const alloc2 = db.allocatePaymentToDocs(party, "customer", payEdited, db.normalizeState({ bills: rev.updatedDocs }));
+  assert.strictEqual(alloc2.updatedDocs[0].paidAmount, 600);
+  assert.strictEqual(alloc2.updatedDocs[0].upiPaid, 600);
+  assert.strictEqual(alloc2.updatedDocs[0].cashPaid, 0);
+  assert.strictEqual(alloc2.updatedDocs[0].balanceDue, 400);
+});
+
+test("27. Cash-drawer computeFinancialSummary counts old-bill collection in Today's Income with zero double-count", () => {
+  const state = db.normalizeState({
+    bills: [{
+      id: "old-b1",
+      billNo: "PE-001",
+      date: "2026-11-15",
+      total: 5000,
+      paidAmount: 5000,
+      cashPaid: 5000,
+      upiPaid: 0,
+      allocatedFromPayments: 5000,
+      fifoCash: 5000,
+      fifoUpi: 0,
+      balanceDue: 0,
+      paymentMethod: "Cash",
+      status: "Active",
+    }],
+    payments: [{
+      id: "p-today",
+      date: "2026-12-30",
+      partyType: "customer",
+      amount: 5000,
+      allocatedAmount: 5000,
+      allocations: [{ docId: "old-b1", docNo: "PE-001", amount: 5000, method: "Cash" }],
+      method: "Cash",
+    }],
+  });
+  const todayFin = db.computeFinancialSummary(state, "2026-12-30", "2026-12-30");
+  assert.strictEqual(todayFin.salesCollected, 5000);
+  assert.strictEqual(todayFin.cashCollected, 5000);
+  const allFin = db.computeFinancialSummary(state, "0000-01-01", "9999-12-31");
+  assert.strictEqual(allFin.salesCollected, 5000); // NOT 10000!
+});
+
+test("28. computeFinancialSummary includes openingBalance in all-time receivables & supplierPayable", () => {
+  const state = db.normalizeState({
+    customers: [{ id: "c1", name: "Old Buyer", openingBalance: 2500 }],
+    suppliers: [{ id: "s1", name: "Old Supplier", openingBalance: 4000 }],
+    bills: [{ id: "b1", date: "2026-12-30", total: 1000, paidAmount: 200, balanceDue: 800, status: "Active" }],
+    purchases: [{ id: "p1", date: "2026-12-30", total: 3000, paidAmount: 500, balanceDue: 2500, status: "Active" }],
+  });
+  const allFin = db.computeFinancialSummary(state, "0000-01-01", "9999-12-31");
+  assert.strictEqual(allFin.receivables, 3300); // 800 + 2500
+  assert.strictEqual(allFin.supplierPayable, 6500); // 2500 + 4000
+});
+
+test("29. grossSalesProfit computes (sellingPrice - purchasePrice) * qty accurately", () => {
+  const state = db.normalizeState({
+    items: [{ id: "i1", name: "Wire Coil", purchasePrice: 1200, price: 1500 }],
+    bills: [{
+      id: "b1",
+      date: "2026-12-30",
+      status: "Active",
+      total: 4500,
+      paidAmount: 4500,
+      items: [{ itemId: "i1", name: "Wire Coil", qty: 3, price: 1500 }],
+    }],
+  });
+  const fin = db.computeFinancialSummary(state, "2026-12-30", "2026-12-30");
+  assert.strictEqual(fin.grossSalesProfit, 900); // (1500 - 1200) * 3
+  assert.strictEqual(fin.costedLines, 1);
+});
+
+test("30. Inclusive GST keeps ₹1,000 bill exact (no ₹1,180 overcharge on Full Cash/UPI)", () => {
+  const incl = db.computeTaxSplit(1000, 18, true, "inclusive");
+  assert.strictEqual(incl.total, 1000);
+  assert.strictEqual(Math.round((incl.taxable + incl.cgst + incl.sgst) * 100) / 100, 1000);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

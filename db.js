@@ -540,7 +540,11 @@
     let custStandaloneUpi = 0;
     let supStandalonePaid = 0;
     payments.forEach((p) => {
-      const amt = Number(p.amount || 0);
+      // Only count unallocated remainder so FIFO-allocated bill payments are NEVER double-counted!
+      const totalAmt = Number(p.amount || 0);
+      const allocated = Number(p.allocatedAmount || 0);
+      const amt = Math.max(0, Math.round((totalAmt - allocated) * 100) / 100);
+      if (amt <= 0) return;
       if (p.partyType === "supplier") {
         supStandalonePaid += amt;
       } else {
@@ -594,6 +598,72 @@
     const single = rec && rec.photoUrl ? String(rec.photoUrl).trim() : "";
     if (single && !arr.includes(single)) arr.unshift(single);
     return arr;
+  }
+
+  /**
+   * Allocate a standalone payment oldest-first (FIFO) across a party's unpaid/partial
+   * Bills (for customers) or Purchases (for suppliers).
+   * Returns { updatedDocs, allocatedAmount, allocations }.
+   */
+  function allocatePaymentToDocs(party, partyType, payment, appState) {
+    const isSup = partyType === "supplier";
+    const col = isSup ? "purchases" : "bills";
+    const idField = isSup ? "supplierId" : "customerId";
+    const nameField = isSup ? "supplierName" : "customerName";
+    const phoneField = isSup ? "supplierPhone" : "customerPhone";
+    const noField = isSup ? "purchaseNo" : "billNo";
+    const phoneDigits = (p) => {
+      const d = String(p || "").replace(/\D/g, "");
+      return d.length >= 10 ? d.slice(-10) : "";
+    };
+    const pId = party && party.id ? String(party.id) : "";
+    const pPhone = phoneDigits(party && party.phone);
+    const pName = String((party && party.name) || "").trim().toLowerCase();
+
+    const unpaid = ((appState && appState[col]) || [])
+      .filter((doc) => {
+        if (!doc || doc.status === "Cancelled" || Number(doc.balanceDue || 0) <= 0) return false;
+        if (pId && doc[idField] && String(doc[idField]) === pId) return true;
+        const dPhone = phoneDigits(doc[phoneField]);
+        if (pPhone && dPhone && pPhone === dPhone) return true;
+        if (!doc[idField] && !dPhone && pName && String(doc[nameField] || "").trim().toLowerCase() === pName) return true;
+        return false;
+      })
+      .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || parseTs(a.updatedAt) - parseTs(b.updatedAt));
+
+    let rem = Math.max(0, Number((payment && payment.amount) || 0));
+    const updatedDocs = [];
+    const allocations = [];
+    let allocatedAmount = 0;
+
+    for (const doc of unpaid) {
+      if (rem <= 0) break;
+      const due = Math.max(0, Number(doc.balanceDue || 0));
+      const take = Math.min(rem, due);
+      if (take <= 0) continue;
+      rem = Math.round((rem - take) * 100) / 100;
+      allocatedAmount = Math.round((allocatedAmount + take) * 100) / 100;
+
+      const prevCash = doc.cashPaid !== undefined ? Number(doc.cashPaid || 0) : (doc.paymentMethod === "Cash" ? Number(doc.paidAmount || 0) : 0);
+      const prevUpi = doc.upiPaid !== undefined ? Number(doc.upiPaid || 0) : (doc.paymentMethod === "UPI" ? Number(doc.paidAmount || 0) : 0);
+      const nextCash = payment.method === "Cash" ? Math.round((prevCash + take) * 100) / 100 : prevCash;
+      const nextUpi = payment.method === "UPI" ? Math.round((prevUpi + take) * 100) / 100 : prevUpi;
+      const nextPaid = Math.round((Number(doc.paidAmount || 0) + take) * 100) / 100;
+      const nextDue = Math.max(0, Math.round((Number(doc.total || 0) - nextPaid) * 100) / 100);
+      const nextMethod = nextCash > 0 && nextUpi > 0 ? "Split" : nextUpi > 0 ? "UPI" : nextCash > 0 ? "Cash" : (payment.method || "Cash");
+
+      updatedDocs.push({
+        ...doc,
+        paidAmount: nextPaid,
+        cashPaid: nextCash,
+        upiPaid: nextUpi,
+        balanceDue: nextDue,
+        paymentMethod: nextMethod,
+      });
+      allocations.push({ docId: doc.id, docNo: doc[noField] || doc.id, amount: take });
+    }
+
+    return { col, updatedDocs, allocatedAmount, allocations };
   }
 
   /**
@@ -677,6 +747,7 @@
     getLastSoldPrice,
     sortSearchAlpha,
     computeFinancialSummary,
+    allocatePaymentToDocs,
     normalizePhotos,
     normalizeState,
     createEmptyState,
@@ -873,6 +944,18 @@
     if (!initFirebase()) throw new Error("Firebase is not initialized.");
     const res = await fbAuth.signInWithEmailAndPassword(String(email || "").trim(), String(password || ""));
     return res.user;
+  }
+
+  async function sendPasswordReset(email) {
+    if (!initFirebase()) return { ok: false, error: "Firebase not ready." };
+    const clean = String(email || "").trim().toLowerCase();
+    if (!clean) return { ok: false, error: "Enter email address first." };
+    try {
+      await fbAuth.sendPasswordResetEmail(clean);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message ? e.message : e) };
+    }
   }
 
   async function signOutUser() {
@@ -1495,6 +1578,7 @@
     },
     initFirebase,
     signInEmailPassword,
+    sendPasswordReset,
     signOutUser,
     getGsPin,
     setGsPin,

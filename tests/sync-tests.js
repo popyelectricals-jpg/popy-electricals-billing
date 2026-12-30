@@ -132,4 +132,20 @@ test("11. Messy Google Sheet item row (name in id, INR price in sku) normalizes 
   assert.strictEqual(clean.unit, "pcs");
 });
 
+test("12. Indian Rupee amount-in-words formats accurately", () => {
+  assert.strictEqual(db.numberToIndianWords(3080), "Rupees Three Thousand Eighty Only");
+  assert.strictEqual(db.numberToIndianWords(125450), "Rupees One Lakh Twenty Five Thousand Four Hundred Fifty Only");
+  assert.strictEqual(db.numberToIndianWords(0), "Rupees Zero Only");
+});
+
+test("13. Low-stock detector ignores un-configured imported items (stock=0, lowStock=0)", () => {
+  const items = [
+    { id: "imported-1", name: "Unstocked Item", stock: 0, lowStock: 0 },
+    { id: "configured-low", name: "Configured Item", stock: 2, lowStock: 5 },
+  ];
+  const ranked = db.rankLowStockItems(items, [], 30);
+  assert.strictEqual(ranked.length, 1);
+  assert.strictEqual(ranked[0].id, "configured-low");
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

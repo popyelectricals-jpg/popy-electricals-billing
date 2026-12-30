@@ -575,7 +575,7 @@
         <div class="kpi-card expense clickable" id="kpiExp">
           <div class="kpi-label">Total Expenses</div>
           <div class="kpi-value">${fmtMoney(totalExpenses)}</div>
-          <div class="muted">Net Cash: ${fmtMoney(totalIncome - totalPurchases - totalExpenses)}</div>
+          <div class="muted">Net Cash: ${fmtMoney(fin.netProfitCash)}</div>
         </div>
       </div>
 
@@ -1035,16 +1035,13 @@
       </div>`;
 
     if (stockSub === "purchases") {
-      const actP = state.purchases.filter((p) => p.status !== "Cancelled");
-      const pTot = actP.reduce((s, p) => s + Number(p.total || 0), 0);
-      const pPaid = actP.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
-      const pDue = actP.reduce((s, p) => s + Number(p.balanceDue || 0), 0);
+      const fin = DB.computeFinancialSummary(state);
       return `${subNav}
         <div class="section-head"><h2>Purchase Bills (Stock-IN)</h2><button class="btn btn-primary btn-sm" id="newPurchaseBtn" type="button">+ Purchase Bill</button></div>
         <div class="summary-row" style="margin-bottom:10px">
-          <div class="mini-stat"><div class="lbl">Purchased</div><div class="val">${fmtMoney(pTot)}</div></div>
-          <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:#4ade80">${fmtMoney(pPaid)}</div></div>
-          <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:#fbbf24">${fmtMoney(pDue)}</div></div>
+          <div class="mini-stat"><div class="lbl">Purchased</div><div class="val">${fmtMoney(fin.purTotal)}</div></div>
+          <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:var(--ok)">${fmtMoney(fin.purPaid)}</div></div>
+          <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:var(--warn)">${fmtMoney(fin.supplierPayable)}</div></div>
         </div>
         <div class="search-bar"><input id="purSearchInput" class="input" placeholder="Search purchase #, supplier…" value="${esc(purSearch)}" /></div>
         <div id="purListWrap">${renderPurchasesListHtml(state)}</div>`;
@@ -1416,7 +1413,12 @@
 
       const refreshTotals = () => {
         syncFields();
-        const nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        if (isPur && !doc.items.length && doc.manualTotal > 0) {
+          const total = Math.round(doc.manualTotal * 100) / 100;
+          const paid = Math.max(0, Number(doc.paidAmount || 0));
+          nt = { ...nt, subtotal: total, total, paidAmount: paid, balanceDue: Math.max(0, Math.round((total - paid) * 100) / 100) };
+        }
         $("#docTotalsBox").innerHTML = `
           <div class="totals-line"><span>Subtotal</span><span>${fmtMoney(nt.subtotal)}</span></div>
           <div class="totals-line"><span>Discount</span><span>- ${fmtMoney(nt.discountAmount)}</span></div>
@@ -2522,15 +2524,21 @@
     document.querySelectorAll("[data-wa-bill]").forEach((b) => b.addEventListener("click", () => openWhatsAppComposer(state.bills.find((x) => x.id === b.dataset.waBill), false)));
     document.querySelectorAll("[data-receipt-bill]").forEach((b) => b.addEventListener("click", () => openCompactReceiptModal(state.bills.find((x) => x.id === b.dataset.receiptBill), false)));
     document.querySelectorAll("[data-print-bill]").forEach((b) => b.addEventListener("click", () => printA4(state.bills.find((x) => x.id === b.dataset.printBill), false)));
-    document.querySelectorAll("[data-cancel-bill]").forEach((b) => b.addEventListener("click", () => {
+      document.querySelectorAll("[data-cancel-bill]").forEach((b) => b.addEventListener("click", () => {
       const doc = state.bills.find((x) => x.id === b.dataset.cancelBill);
-      if (!doc || !confirm(`Cancel ${doc.billNo}? Stock will be restored.`)) return;
+      if (!doc || !confirm(`Cancel ${doc.billNo}? Stock & linked payments will be reversed.`)) return;
       const cancelled = { ...doc, status: "Cancelled" };
+      const cleanPay = DB.cleanupPaymentsForDoc(doc.id, DB.getState());
+      cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to cancelled ${doc.billNo}`));
+      if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for ${doc.billNo}`);
       DB.upsertRecord("bills", cancelled, `Cancelled ${doc.billNo}`, DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(doc, cancelled)));
     }));
     document.querySelectorAll("[data-delete-bill]").forEach((b) => b.addEventListener("click", () => {
       const doc = state.bills.find((x) => x.id === b.dataset.deleteBill);
-      if (!doc || !confirm(`Delete ${doc.billNo}?`)) return;
+      if (!doc || !confirm(`Delete ${doc.billNo}? Linked payments will also be cleaned up.`)) return;
+      const cleanPay = DB.cleanupPaymentsForDoc(doc.id, DB.getState());
+      cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to deleted ${doc.billNo}`));
+      if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for deleted ${doc.billNo}`);
       DB.deleteRecord("bills", doc.id, `Deleted ${doc.billNo}`, DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(doc, null)));
     }));
 
@@ -2565,13 +2573,19 @@
     document.querySelectorAll("[data-edit-pur]").forEach((b) => b.addEventListener("click", () => openDocEditor("purchase", state.purchases.find((x) => x.id === b.dataset.editPur))));
     document.querySelectorAll("[data-cancel-pur]").forEach((b) => b.addEventListener("click", () => {
       const p = state.purchases.find((x) => x.id === b.dataset.cancelPur);
-      if (!p || !confirm(`Cancel ${p.purchaseNo}? Added stock will be reversed.`)) return;
+      if (!p || !confirm(`Cancel ${p.purchaseNo}? Added stock & linked payments will be reversed.`)) return;
       const c = { ...p, status: "Cancelled" };
+      const cleanPay = DB.cleanupPaymentsForDoc(p.id, DB.getState());
+      cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to cancelled ${p.purchaseNo}`));
+      if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for ${p.purchaseNo}`);
       DB.upsertRecord("purchases", c, `Cancelled ${p.purchaseNo}`, DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(p, c)));
     }));
     document.querySelectorAll("[data-delete-pur]").forEach((b) => b.addEventListener("click", () => {
       const p = state.purchases.find((x) => x.id === b.dataset.deletePur);
       if (!p || !confirm(`Delete ${p.purchaseNo}?`)) return;
+      const cleanPay = DB.cleanupPaymentsForDoc(p.id, DB.getState());
+      cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to deleted ${p.purchaseNo}`));
+      if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for deleted ${p.purchaseNo}`);
       DB.deleteRecord("purchases", p.id, `Deleted ${p.purchaseNo}`, DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(p, null)));
     }));
 
@@ -2712,7 +2726,7 @@
       btn.addEventListener("click", () => {
         const go = btn.dataset.go;
         if (go === "paylink") return openCustomPaymentLinkModal();
-        if (go === "settings") return openSettings("general");
+        if (go === "settings") return openSettings("business");
         if (go === "estimates") { activeTab = "sales"; salesSub = "estimates"; }
         else if (go === "bills") { activeTab = "sales"; salesSub = "bills"; }
         else if (go === "udhar") { activeTab = "sales"; salesSub = "udhar"; }

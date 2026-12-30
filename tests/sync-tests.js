@@ -148,4 +148,35 @@ test("13. Low-stock detector ignores un-configured imported items (stock=0, lowS
   assert.strictEqual(ranked[0].id, "configured-low");
 });
 
+test("14. Party running ledger calculates opening balance, bills, payments & commission accurately", () => {
+  const party = { id: "cust-1", name: "Rajesh Electrician", phone: "9876543210", openingBalance: 1000 };
+  const state = db.normalizeState({
+    bills: [
+      { id: "b1", billNo: "PE-001", date: "2026-12-20", customerId: "cust-1", total: 2500, paidAmount: 500, commissionAmount: 125, status: "Active" },
+    ],
+    payments: [
+      { id: "pay1", date: "2026-12-25", partyType: "customer", partyId: "cust-1", amount: 1200, method: "Cheque", reference: "CHQ-88" },
+    ],
+  });
+  const ledger = db.computePartyLedger(party, "customer", state);
+  assert.strictEqual(ledger.totalBilled, 3500);
+  assert.strictEqual(ledger.totalPaid, 1700);
+  assert.strictEqual(ledger.balanceDue, 1800);
+  assert.strictEqual(ledger.totalCommission, 125);
+  assert.strictEqual(ledger.timeline.length, 4);
+  assert.strictEqual(ledger.timeline[ledger.timeline.length - 1].runningBalance, 1800);
+});
+
+test("15. Last-sold price memory returns latest customer-specific rate", () => {
+  const bills = [
+    { id: "b1", billNo: "PE-001", date: "2026-12-01", customerId: "cust-1", status: "Active", items: [{ itemId: "wire-1", price: 1850 }] },
+    { id: "b2", billNo: "PE-005", date: "2026-12-15", customerId: "cust-1", status: "Active", items: [{ itemId: "wire-1", price: 1790 }] },
+    { id: "b3", billNo: "PE-009", date: "2026-12-20", customerId: "cust-2", status: "Active", items: [{ itemId: "wire-1", price: 1900 }] },
+  ];
+  const last = db.getLastSoldPrice("cust-1", "", "wire-1", bills);
+  assert.ok(last);
+  assert.strictEqual(last.price, 1790);
+  assert.strictEqual(last.billNo, "PE-005");
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

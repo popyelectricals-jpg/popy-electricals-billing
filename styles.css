@@ -628,27 +628,31 @@ button.status-pill { cursor: pointer; }
   .app-header .brand-logo, .app-header .brand-title { display: none !important; }
 }
 
-/* v14 Horizontal Desktop Sidebar Brand (Logo LEFT + Bigger Name RIGHT) */
+/* v15 Keep big logo intact in sidebar; show name above sync status in top header */
 @media (min-width: 900px) {
   .sidebar-brand {
-    flex-direction: row !important;
+    flex-direction: column !important;
     align-items: center !important;
-    text-align: left !important;
-    gap: 10px !important;
-    padding: 8px 6px 12px !important;
-    margin-bottom: 6px !important;
+    justify-content: center !important;
+    text-align: center !important;
+    padding: 10px 8px 14px !important;
+    margin-bottom: 8px !important;
   }
   .sidebar-logo {
-    width: 54px !important;
-    height: 54px !important;
-    padding: 3px !important;
-    border-radius: 12px !important;
+    width: 112px !important;
+    height: 112px !important;
+    padding: 6px !important;
+    border-radius: 16px !important;
     margin-bottom: 0 !important;
-    flex-shrink: 0 !important;
   }
-  .sidebar-brand-name {
+  .sidebar-brand-name { display: none !important; }
+  .app-header .brand-logo { display: none !important; }
+  .app-header .brand-title {
+    display: block !important;
     font-size: 16.5px !important;
-    line-height: 1.15 !important;
-    word-break: break-word;
+    font-weight: 900 !important;
+    letter-spacing: 0.4px !important;
+    line-height: 1.2 !important;
+    margin-bottom: 2px !important;
   }
 }

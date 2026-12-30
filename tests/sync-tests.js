@@ -294,4 +294,40 @@ test("22. Deleting/cancelling a bill cleans up orphaned FIFO payments", () => {
   assert.strictEqual(clean.updatedPayments[0].allocatedAmount, 500);
 });
 
+test("23. GST Inclusive vs Exclusive calculates accurately (Inclusive keeps Grand Total unchanged)", () => {
+  const excl = db.computeTaxSplit(1000, 18, true, "exclusive");
+  assert.strictEqual(excl.taxable, 1000);
+  assert.strictEqual(excl.cgst, 90);
+  assert.strictEqual(excl.sgst, 90);
+  assert.strictEqual(excl.total, 1180);
+
+  const incl = db.computeTaxSplit(1180, 18, true, "inclusive");
+  assert.strictEqual(incl.total, 1180);
+  assert.strictEqual(incl.taxable, 1000);
+  assert.strictEqual(incl.cgst, 90);
+  assert.strictEqual(incl.sgst, 90);
+});
+
+test("24. Recycle Bin auto-purges entries older than 30 days", () => {
+  const now = Date.parse("2026-12-30T12:00:00.000Z");
+  const bin = [
+    { id: "old", deletedAt: "2026-11-20T12:00:00.000Z" },
+    { id: "fresh", deletedAt: "2026-12-25T12:00:00.000Z" },
+  ];
+  const kept = db.purgeExpiredBin(bin, now);
+  assert.strictEqual(kept.length, 1);
+  assert.strictEqual(kept[0].id, "fresh");
+});
+
+test("25. Usage stats accurately count docs, sheets rows & unique Drive photos", () => {
+  const st = db.normalizeState({
+    bills: [{ id: "b1", photoUrl: "https://drive/1.jpg" }],
+    items: [{ id: "i1", photoUrls: ["https://drive/1.jpg", "https://drive/2.jpg"] }],
+  });
+  const u = db.computeUsageStats(st);
+  assert.strictEqual(u.totalDocs, 2);
+  assert.strictEqual(u.photoCount, 2);
+  assert.ok(u.localKb > 0);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

@@ -1278,6 +1278,22 @@
           ...(prefillParty || {}),
         };
 
+    const makeBlankLine = () => ({ itemId: null, name: "", qty: 1, unit: "pcs", mrp: 0, price: 0, ...(isPur ? { sellPrice: "" } : {}), warranty: "" });
+    const isBlankLine = (l) => !l || (!l.itemId && !String(l.name || "").trim() && Number(l.price || 0) === 0);
+    const ensureEmptyLines = () => {
+      const filled = doc.items.filter((l) => !isBlankLine(l));
+      const blanks = doc.items.filter(isBlankLine);
+      while (blanks.length < 2) blanks.push(makeBlankLine());
+      doc.items = filled.concat(blanks.slice(0, 2));
+    };
+    const pushFilledLine = (lineObj) => {
+      const filled = doc.items.filter((l) => !isBlankLine(l));
+      filled.push(lineObj);
+      doc.items = filled;
+      ensureEmptyLines();
+    };
+    ensureEmptyLines();
+
     const renderBody = () => {
       const t = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount, doc.taxMode);
       openModal(
@@ -1304,21 +1320,7 @@
           </div>` : ""}
 
           ${(() => {
-            const addedIds = new Set(doc.items.map((l) => l.itemId).filter(Boolean));
             const allItems = DB.getState().items || [];
-            // Pick up to 2 recently sold or top catalog items not already in the doc
-            const counts = new Map();
-            (DB.getState().bills || []).slice(0, 30).forEach((b) => {
-              (b.items || []).forEach((li) => {
-                if (li.itemId) counts.set(li.itemId, (counts.get(li.itemId) || 0) + Number(li.qty || 1));
-              });
-            });
-            const quickRows = doc.items.length < 2
-              ? allItems
-                  .filter((it) => !addedIds.has(it.id))
-                  .sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))
-                  .slice(0, 2)
-              : [];
             return `
               <div class="add-items-panel">
                 <div class="add-items-label">
@@ -1333,19 +1335,6 @@
                   <button id="docNewItemBtn" class="btn btn-primary btn-sm" type="button">+ New Item</button>
                   <button id="addCustomLineBtn" class="btn btn-secondary btn-sm" type="button">+ Service / One-Off</button>
                 </div>
-                ${quickRows.length ? `
-                  <div class="quick-add-list">
-                    <div class="quick-add-head">Quick Add</div>
-                    ${quickRows.map((it) => `
-                      <button class="quick-add-row" data-quick-add-item="${esc(it.id)}" type="button">
-                        <span class="quick-add-name">${esc(it.name)}</span>
-                        <span class="quick-add-right">
-                          <span class="item-price-red" style="font-weight:800;font-size:12.5px">${fmtMoney(isPur ? (it.purchasePrice || it.price) : it.price)}</span>
-                          <span class="quick-add-plus">+</span>
-                        </span>
-                      </button>
-                    `).join("")}
-                  </div>` : ""}
               </div>`;
           })()}
 
@@ -1563,6 +1552,16 @@
             else doc.items[idx][f] = Number(inp.value || 0);
             refreshTotals();
           });
+          if (inp.dataset.lf === "name") {
+            inp.addEventListener("change", () => {
+              const blankCount = doc.items.filter(isBlankLine).length;
+              if (blankCount < 2) {
+                syncFields();
+                ensureEmptyLines();
+                renderBody();
+              }
+            });
+          }
         });
       });
 
@@ -1582,7 +1581,7 @@
       );
       $("#addCustomLineBtn").addEventListener("click", () => {
         syncFields();
-        doc.items.push({ itemId: null, name: "", qty: 1, unit: "pcs", mrp: 0, price: 0, warranty: "" });
+        doc.items.push(makeBlankLine());
         renderBody();
       });
 
@@ -1592,7 +1591,7 @@
         const ex = doc.items.find((l) => l.itemId === it.id);
         if (ex) ex.qty = Number(ex.qty || 0) + 1;
         else if (isPur) {
-          doc.items.push({
+          pushFilledLine({
             itemId: it.id,
             name: it.name,
             qty: 1,
@@ -1611,7 +1610,7 @@
               showToast(`Last sold price applied: ${fmtMoney(last.price)} (${last.billNo})`);
             }
           }
-          doc.items.push({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
+          pushFilledLine({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
         }
         renderBody();
       };
@@ -1621,7 +1620,7 @@
           syncFields();
           openItemEditor(null, (created) => {
             if (created) {
-              doc.items.push(
+              pushFilledLine(
                 isPur
                   ? { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.purchasePrice || 0), sellPrice: Number(created.price || 0) || "", warranty: created.warranty || "" }
                   : { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.price || 0), warranty: created.warranty || "" }
@@ -1631,13 +1630,6 @@
           });
         });
       }
-
-      document.querySelectorAll("[data-quick-add-item]").forEach((btn) =>
-        btn.addEventListener("click", () => {
-          const it = DB.getState().items.find((x) => x.id === btn.dataset.quickAddItem);
-          insertCatalogItem(it);
-        })
-      );
 
       const partyInp = $("#docPartyName");
       const partyDd = $("#docPartyDropdown");
@@ -1744,7 +1736,7 @@
               warranty: "",
             };
             DB.upsertRecord("items", newItem, `Quick-added item ${newItem.name}`);
-            doc.items.push(
+            pushFilledLine(
               isPur
                 ? { itemId: newItem.id, name: newItem.name, qty: 1, unit: "pcs", mrp: 0, price: 0, sellPrice: "", warranty: "" }
                 : { itemId: newItem.id, name: newItem.name, qty: 1, unit: "pcs", mrp: 0, price: 0, warranty: "" }
@@ -1755,34 +1747,8 @@
         }
         dd.querySelectorAll("[data-pick-item]").forEach((opt) =>
           opt.addEventListener("click", () => {
-            syncFields();
             const it = DB.getState().items.find((x) => x.id === opt.dataset.pickItem);
-            if (!it) return;
-            const ex = doc.items.find((l) => l.itemId === it.id);
-            if (ex) ex.qty = Number(ex.qty || 0) + 1;
-            else if (isPur) {
-              doc.items.push({
-                itemId: it.id,
-                name: it.name,
-                qty: 1,
-                unit: it.unit || "pcs",
-                mrp: Number(it.mrp || 0),
-                price: Number(it.purchasePrice || 0),
-                sellPrice: "",
-                warranty: it.warranty || "",
-              });
-            } else {
-              let rate = Number(it.price || 0);
-              if (isBill && s.enableLastPriceMemory !== false) {
-                const last = DB.getLastSoldPrice(doc.customerId, doc.customerPhone, it.id, DB.getState().bills);
-                if (last && last.price > 0) {
-                  rate = last.price;
-                  showToast(`Last sold price applied: ${fmtMoney(last.price)} (${last.billNo})`);
-                }
-              }
-              doc.items.push({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
-            }
-            renderBody();
+            insertCatalogItem(it);
           })
         );
       };
@@ -1798,7 +1764,9 @@
 
       $("#saveDocBtn").addEventListener("click", () => {
         syncFields();
+        doc.items = doc.items.filter((l) => !isBlankLine(l));
         if (!doc.items.length && !(isPur && doc.manualTotal > 0)) {
+          ensureEmptyLines();
           return showToast(isPur ? "Add an item OR enter Quick Bill Total." : "Add at least one item.");
         }
         doc.items = doc.items.map((l) => ({

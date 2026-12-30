@@ -589,3 +589,41 @@ button.status-pill { cursor: pointer; }
     padding: 0 18px !important;
   }
 }
+
+/* v13 Red Item Prices + Desktop Big Sidebar Brand Header */
+.picker-opt-price, .item-price-red { color: #dc2626 !important; }
+[data-theme="dark"] .picker-opt-price, [data-theme="dark"] .item-price-red { color: #f87171 !important; }
+
+.sidebar-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 8px 14px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.sidebar-logo {
+  width: 112px;
+  height: 112px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 16px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  margin-bottom: 8px;
+}
+.sidebar-brand-name {
+  font-size: 16.5px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+@media (min-width: 900px) {
+  .bottom-nav { padding-top: 12px !important; }
+  .app-header .brand-logo, .app-header .brand-title { display: none !important; }
+}

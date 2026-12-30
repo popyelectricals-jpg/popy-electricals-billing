@@ -63,8 +63,11 @@
           <div class="photo-bar">
             ${party.photoUrl ? `<img src="${esc(party.photoUrl)}" class="photo-preview" alt="Photo"/>` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">📷</div>`}
             <div style="flex:1">
-              <div style="font-size:12px;font-weight:700">${isSup ? "Supplier Card / Shop Photo" : "Buyer Photo / ID"} (Google Drive)</div>
-              <label class="btn btn-secondary btn-sm" style="margin-top:4px;cursor:pointer">Upload Photo<input id="pPhotoInput" type="file" accept="image/*" capture="environment" hidden/></label>
+              <div style="font-size:12px;font-weight:700">${isSup ? "Supplier Photos" : "Buyer Photos"} (Google Drive)</div>
+              <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery<input id="pPhotoInput" type="file" accept="image/*" multiple hidden/></label>
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="pCamInput" type="file" accept="image/*" capture="environment" hidden/></label>
+              </div>
             </div>
           </div>
           <div class="field"><label>${isSup ? "Supplier Name" : "Customer Name"} *</label><input id="pName" class="input" placeholder="e.g. Rajesh Electricals" value="${esc(party.name)}"/></div>
@@ -92,17 +95,22 @@
         `
       );
 
-      document.getElementById("pPhotoInput").addEventListener("change", async (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        ctx.showToast("Uploading photo to Google Drive…");
-        const res = await DB.uploadPhoto(file, isSup ? "Suppliers" : "Customers", `${party.id}.jpg`);
-        if (res.ok) {
-          party.photoUrl = res.photoUrl;
-          ctx.showToast("Photo saved to Drive!");
-          draw();
-        } else ctx.showToast(res.error || "Upload failed");
-      });
+      const uploadPartyFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
+        if (!files.length) return;
+        party.photoUrls = DB.normalizePhotos(party);
+        for (const file of files) {
+          ctx.showToast(`Uploading ${file.name}…`);
+          const res = await DB.uploadPhoto(file, isSup ? "Suppliers" : "Customers", `${party.id}-${Date.now()}.jpg`);
+          if (res.ok) {
+            party.photoUrls.push(res.photoUrl);
+            party.photoUrl = party.photoUrls[0];
+          } else ctx.showToast(res.error || "Upload failed");
+        }
+        draw();
+      };
+      document.getElementById("pPhotoInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
+      document.getElementById("pCamInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
 
       document.getElementById("savePartyBtn").addEventListener("click", () => {
         const name = document.getElementById("pName").value.trim();
@@ -118,8 +126,10 @@
           creditLimit: Number(document.getElementById("pLimit").value || 0),
           note: document.getElementById("pNote").value.trim(),
         };
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         DB.upsertRecord(col, rec, `${existing ? "Updated" : "Added"} ${partyType} ${rec.name}`);
         ctx.closeModal();
+        if (ctx.refresh) ctx.refresh();
         ctx.showToast(`${isSup ? "Supplier" : "Buyer"} saved!`);
         if (ctx.onSaved) ctx.onSaved(rec);
       });
@@ -240,7 +250,10 @@
             ${pay.photoUrl ? `<img src="${esc(pay.photoUrl)}" class="photo-preview" alt="Proof"/>` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">🧾</div>`}
             <div style="flex:1">
               <div style="font-size:12px;font-weight:700">Cheque / Payment Proof Photo (Drive)</div>
-              <label class="btn btn-secondary btn-sm" style="margin-top:4px;cursor:pointer">Upload Photo<input id="payPhotoInput" type="file" accept="image/*" capture="environment" hidden/></label>
+              <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery<input id="payPhotoInput" type="file" accept="image/*" multiple hidden/></label>
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="payCamInput" type="file" accept="image/*" capture="environment" hidden/></label>
+              </div>
             </div>
           </div>
           <div class="row-2">
@@ -261,14 +274,22 @@
         `
       );
 
-      document.getElementById("payPhotoInput").addEventListener("change", async (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        ctx.showToast("Uploading cheque/proof photo to Drive…");
-        const res = await DB.uploadPhoto(file, "Payments", `${pay.id}.jpg`);
-        if (res.ok) { pay.photoUrl = res.photoUrl; ctx.showToast("Proof photo uploaded!"); draw(); }
-        else ctx.showToast(res.error || "Upload failed");
-      });
+      const uploadPayFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
+        if (!files.length) return;
+        pay.photoUrls = DB.normalizePhotos(pay);
+        for (const file of files) {
+          ctx.showToast(`Uploading ${file.name}…`);
+          const res = await DB.uploadPhoto(file, "Payments", `${pay.id}-${Date.now()}.jpg`);
+          if (res.ok) {
+            pay.photoUrls.push(res.photoUrl);
+            pay.photoUrl = pay.photoUrls[0];
+          } else ctx.showToast(res.error || "Upload failed");
+        }
+        draw();
+      };
+      document.getElementById("payPhotoInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
+      document.getElementById("payCamInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
 
       document.getElementById("savePayBtn").addEventListener("click", () => {
         const amt = Number(document.getElementById("payAmt").value || 0);
@@ -281,7 +302,9 @@
           reference: document.getElementById("payRef").value.trim(),
           note: document.getElementById("payNote").value.trim(),
         };
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         DB.upsertRecord("payments", saved, `${partyType === "supplier" ? "Paid" : "Received"} ${fmtMoney(amt)} — ${party.name} (${saved.method})`);
+        if (ctx.refresh) ctx.refresh();
         const s = DB.getState().settings || {};
         const nextLedger = DB.computePartyLedger(party, partyType, DB.getState());
         ctx.showToast("Payment saved to ledger & synced!");

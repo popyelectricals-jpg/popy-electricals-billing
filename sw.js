@@ -1,12 +1,12 @@
-const CACHE_NAME = "popy-electricals-v22";
+const CACHE_NAME = "popy-electricals-v23";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=22",
-  "./config.js?v=16",
-  "./db.js?v=16",
-  "./crm.js?v=16",
-  "./app.js?v=21",
+  "./styles.css?v=23",
+  "./config.js?v=23",
+  "./db.js?v=23",
+  "./crm.js?v=23",
+  "./app.js?v=23",
   "./manifest.json",
   "./logo.png",
   "./icon-192.png",
@@ -46,6 +46,10 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request).then((hit) => hit || caches.match("./index.html")))
+      .catch(() => caches.match(event.request).then((hit) => {
+        if (hit) return hit;
+        if (event.request.mode === "navigate") return caches.match("./index.html");
+        return new Response("", { status: 503, statusText: "Offline" });
+      }))
   );
 });

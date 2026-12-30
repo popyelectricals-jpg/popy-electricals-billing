@@ -19,7 +19,18 @@
       minimumFractionDigits: 0,
       maximumFractionDigits: 2,
     });
-  const todayStr = () => new Date().toISOString().slice(0, 10);
+  const todayStr = () => (DB && DB.localDateStr ? DB.localDateStr() : new Date().toISOString().slice(0, 10));
+  const drawRoundRect = (ctx, x, y, w, h, r) => {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) { ctx.roundRect(x, y, w, h, rad); return; }
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  };
   const genId = (prefix) => prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
 
   function loadLogo() {
@@ -33,8 +44,8 @@
   }
 
   function normWaPhone(raw) {
-    const d = String(raw || "").replace(/\D/g, "");
-    if (!d) return "";
+    const d = String(raw || "").replace(/\D/g, "").replace(/^0+/, "");
+    if (d.length < 10) return "";
     return d.length === 10 ? "91" + d : d;
   }
 
@@ -197,7 +208,7 @@
       if (payment.reference) { y += 18; c.fillText(`Ref / Cheque #: ${payment.reference}`, 20, y); }
 
       y += 28;
-      c.fillStyle = "#dcfce7"; c.beginPath(); c.roundRect(18, y, width - 36, 56, 10); c.fill();
+      c.fillStyle = "#dcfce7"; drawRoundRect(c, 18, y, width - 36, 56, 10); c.fill();
       c.fillStyle = "#166534"; c.font = "700 11px system-ui, sans-serif"; c.textAlign = "center";
       c.fillText("AMOUNT " + (payment.partyType === "supplier" ? "PAID" : "RECEIVED"), width / 2, y + 18);
       c.font = "800 24px system-ui, sans-serif";
@@ -243,7 +254,10 @@
           const file = new File([blob], `receipt-${payment.date}.png`, { type: "image/png" });
           if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] });
           else { const a = document.createElement("a"); a.href = dataUrl; a.download = `receipt-${payment.date}.png`; a.click(); }
-        } catch (e) {}
+        } catch (e) {
+          ctx.showToast("Downloaded receipt PNG — attach it in WhatsApp.");
+          const a = document.createElement("a"); a.href = dataUrl; a.download = `receipt-${payment.date}.png`; a.click();
+        }
       });
     });
   }
@@ -327,12 +341,16 @@
       }));
       document.querySelectorAll("[data-pay-zoom]").forEach((img) => img.addEventListener("click", () => ctx.openPhotoZoom(img.dataset.payZoom, party.name)));
 
+      let paySaving = false;
       document.getElementById("savePayBtn").addEventListener("click", () => {
-        const amt = Number(document.getElementById("payAmt").value || 0);
-        if (amt <= 0) return ctx.showToast("Enter payment amount > 0.");
+        if (paySaving) return;
+        const amt = Math.round(Number(document.getElementById("payAmt").value || 0) * 100) / 100;
+        if (!Number.isFinite(amt) || amt < 0.01) return ctx.showToast("Enter payment amount ≥ ₹0.01.");
+        paySaving = true;
+        document.getElementById("savePayBtn").disabled = true;
         const basePay = {
           ...pay,
-          date: document.getElementById("payDate").value,
+          date: document.getElementById("payDate").value || todayStr(),
           amount: amt,
           method: document.getElementById("payMethod").value,
           reference: document.getElementById("payRef").value.trim(),
@@ -381,10 +399,11 @@
   function openStatementPngModal(party, partyType, ledger, ctx) {
     const s = DB.getState().settings || {};
     loadLogo().then((logoImg) => {
-      const scale = 3;
-      const width = 440;
-      const rows = ledger.timeline.slice(-24);
-      const height = 250 + rows.length * 34 + 60;
+      const scale = ledger.timeline.length > 40 ? 2 : 3;
+      const width = 480;
+      const truncated = ledger.timeline.length > 24;
+      const rows = truncated ? ledger.timeline.slice(-24) : ledger.timeline;
+      const height = 250 + rows.length * 34 + (truncated ? 24 : 0) + 60;
       const canvas = document.createElement("canvas");
       canvas.width = width * scale;
       canvas.height = height * scale;
@@ -414,9 +433,14 @@
       c.fillStyle = "#08305a"; c.fillRect(14, y - 14, width - 28, 22);
       c.fillStyle = "#fff"; c.font = "700 10px system-ui, sans-serif";
       c.textAlign = "left"; c.fillText("DATE / PARTICULARS", 20, y + 1);
-      c.textAlign = "right"; c.fillText("AMT", width - 92, y + 1);
+      c.textAlign = "right"; c.fillText("AMT", width - 110, y + 1);
       c.fillText("BAL", width - 20, y + 1);
       y += 18;
+      if (truncated) {
+        c.fillStyle = "#64748b"; c.font = "italic 600 9.5px system-ui, sans-serif";
+        c.textAlign = "left"; c.fillText(`Showing last 24 of ${ledger.timeline.length} entries (totals above are all-time)`, 20, y + 4);
+        y += 20;
+      }
 
       rows.forEach((ev, idx) => {
         if (idx % 2 === 1) { c.fillStyle = "#f8fafc"; c.fillRect(14, y - 8, width - 28, 32); }
@@ -426,14 +450,14 @@
         c.fillText(ev.date === "0000-00-00" ? "Opening" : ev.date, 20, y + 17);
         c.textAlign = "right"; c.font = "700 10.5px system-ui, sans-serif";
         c.fillStyle = ev.debit > 0 ? "#0f172a" : "#15803d";
-        c.fillText(ev.debit > 0 ? "+" + fmtMoney(ev.debit) : "-" + fmtMoney(ev.credit), width - 92, y + 10);
+        c.fillText(ev.debit > 0 ? "+" + fmtMoney(ev.debit) : "-" + fmtMoney(ev.credit), width - 110, y + 10);
         c.fillStyle = "#08305a"; c.fillText(fmtMoney(ev.runningBalance), width - 20, y + 10);
         y += 32;
       });
 
       c.fillStyle = "#f2650d"; c.fillRect(0, height - 26, width, 26);
       c.fillStyle = "#fff"; c.textAlign = "center"; c.font = "700 10px system-ui, sans-serif";
-      c.fillText("POPY ELECTRICALS · Opposite PKSHSS Kanjiramkulam", width / 2, height - 9);
+      c.fillText(`${s.businessName || "POPY ELECTRICALS"}${s.address ? " · " + s.address : ""}`.slice(0, 68), width / 2, height - 9);
 
       const dataUrl = canvas.toDataURL("image/png");
       ctx.openModal(
@@ -453,7 +477,10 @@
           const file = new File([blob], `statement-${party.name}.png`, { type: "image/png" });
           if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] });
           else { const a = document.createElement("a"); a.href = dataUrl; a.download = `statement-${party.name}.png`; a.click(); }
-        } catch (e) {}
+        } catch (e) {
+          ctx.showToast("Downloaded statement PNG — attach it in WhatsApp.");
+          const a = document.createElement("a"); a.href = dataUrl; a.download = `statement-${party.name}.png`; a.click();
+        }
       });
     });
   }

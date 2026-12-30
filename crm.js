@@ -141,20 +141,17 @@
       c.scale(scale, scale);
 
       c.fillStyle = "#ffffff"; c.fillRect(0, 0, width, height);
-      c.fillStyle = "#08305a"; c.fillRect(0, 0, width, 92);
-      c.fillStyle = "#f2650d"; c.fillRect(0, 92, width, 5);
+      c.fillStyle = "#08305a"; c.fillRect(16, 88, width - 32, 2);
+      c.fillStyle = "#f2650d"; c.fillRect(16, 88, 58, 2.5);
 
-      if (logoImg) {
-        c.fillStyle = "#fff"; c.beginPath(); c.roundRect(16, 15, 60, 60, 10); c.fill();
-        c.drawImage(logoImg, 20, 19, 52, 52);
-      }
-      const tx = logoImg ? 88 : 18;
-      c.textAlign = "left"; c.fillStyle = "#fff";
+      if (logoImg) c.drawImage(logoImg, 16, 15, 58, 58);
+      const tx = logoImg ? 86 : 18;
+      c.textAlign = "left"; c.fillStyle = "#08305a";
       c.font = "800 18px system-ui, sans-serif"; c.fillText(s.businessName || "POPY ELECTRICALS", tx, 38);
-      c.font = "500 11px system-ui, sans-serif"; c.fillStyle = "#dbeafe";
-      c.fillText("Ph: " + (s.phones || []).join(" / "), tx, 56);
-      c.fillStyle = "#fed7aa"; c.font = "700 11px system-ui, sans-serif";
-      c.fillText("PAYMENT RECEIPT", tx, 74);
+      c.font = "500 11px system-ui, sans-serif"; c.fillStyle = "#475569";
+      c.fillText("Ph: " + (s.phones || []).join(" / "), tx, 55);
+      c.fillStyle = "#f2650d"; c.font = "700 10.5px system-ui, sans-serif";
+      c.fillText("PAYMENT RECEIPT", tx, 72);
 
       let y = 128;
       c.fillStyle = "#0f172a"; c.font = "700 13px system-ui, sans-serif";
@@ -309,16 +306,13 @@
       c.scale(scale, scale);
 
       c.fillStyle = "#fff"; c.fillRect(0, 0, width, height);
-      c.fillStyle = "#08305a"; c.fillRect(0, 0, width, 86);
-      c.fillStyle = "#f2650d"; c.fillRect(0, 86, width, 5);
-      if (logoImg) {
-        c.fillStyle = "#fff"; c.beginPath(); c.roundRect(14, 14, 56, 56, 9); c.fill();
-        c.drawImage(logoImg, 18, 18, 48, 48);
-      }
-      const tx = logoImg ? 82 : 16;
-      c.textAlign = "left"; c.fillStyle = "#fff"; c.font = "800 17px system-ui, sans-serif";
+      c.fillStyle = "#08305a"; c.fillRect(16, 86, width - 32, 2);
+      c.fillStyle = "#f2650d"; c.fillRect(16, 86, 56, 2.5);
+      if (logoImg) c.drawImage(logoImg, 16, 15, 56, 56);
+      const tx = logoImg ? 84 : 16;
+      c.textAlign = "left"; c.fillStyle = "#08305a"; c.font = "800 17px system-ui, sans-serif";
       c.fillText(s.businessName || "POPY ELECTRICALS", tx, 36);
-      c.fillStyle = "#dbeafe"; c.font = "500 11px system-ui, sans-serif";
+      c.fillStyle = "#475569"; c.font = "500 11px system-ui, sans-serif";
       c.fillText("ACCOUNT STATEMENT — " + party.name, tx, 54);
       c.fillText(`Date: ${todayStr()} · Ph: ${(s.phones || []).join(" / ")}`, tx, 70);
 

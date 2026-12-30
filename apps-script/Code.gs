@@ -21,7 +21,7 @@ const TAB_DEFS = {
       "id", "billNo", "date", "customerId", "customerName", "customerPhone",
       "customerAddress", "customerGstin",
       "itemsSummary", "itemsJson", "subtotal", "discountType",
-      "discountValue", "discountAmount", "taxEnabled", "gstRate",
+      "discountValue", "discountAmount", "taxEnabled", "taxMode", "gstRate",
       "cgst", "sgst", "total", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
       "commissionType", "commissionValue", "commissionAmount",
       "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
@@ -32,7 +32,7 @@ const TAB_DEFS = {
       "id", "estimateNo", "date", "customerId", "customerName", "customerPhone",
       "customerAddress", "customerGstin", "hidePrices",
       "itemsSummary", "itemsJson", "subtotal", "discountType",
-      "discountValue", "discountAmount", "taxEnabled", "gstRate",
+      "discountValue", "discountAmount", "taxEnabled", "taxMode", "gstRate",
       "cgst", "sgst", "total", "status", "convertedBillId",
       "note", "updatedAt", "deleted",
     ],
@@ -68,7 +68,7 @@ const TAB_DEFS = {
   Items: {
     headers: [
       "id", "name", "sku", "category", "unit", "mrp", "price",
-      "stock", "lowStock", "gstRate", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
+      "stock", "lowStock", "gstRate", "taxMode", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },
   Expenses: {

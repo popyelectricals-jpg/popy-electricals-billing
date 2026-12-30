@@ -235,4 +235,37 @@ test("19. Unified financial summary counts standalone payments so Due drops accu
   assert.strictEqual(fin.netProfitCash, 600);
 });
 
+test("20. FIFO payment allocates oldest-first across unpaid bills with ZERO double-counting", () => {
+  const party = { id: "c1", name: "Akhil", phone: "9999999999" };
+  const state = db.normalizeState({
+    bills: [
+      { id: "b2", billNo: "PE-002", date: "2026-12-20", customerId: "c1", total: 800, paidAmount: 0, balanceDue: 800, status: "Active" },
+      { id: "b1", billNo: "PE-001", date: "2026-12-10", customerId: "c1", total: 500, paidAmount: 100, cashPaid: 100, balanceDue: 400, status: "Active" },
+    ],
+  });
+  const pay = { id: "p1", date: "2026-12-30", partyType: "customer", partyId: "c1", amount: 700, method: "UPI" };
+  const alloc = db.allocatePaymentToDocs(party, "customer", pay, state);
+  assert.strictEqual(alloc.allocatedAmount, 700);
+  assert.strictEqual(alloc.updatedDocs.length, 2);
+  // Oldest bill (PE-001) paid off first (400 due -> 0 due)
+  assert.strictEqual(alloc.updatedDocs[0].billNo, "PE-001");
+  assert.strictEqual(alloc.updatedDocs[0].balanceDue, 0);
+  assert.strictEqual(alloc.updatedDocs[0].upiPaid, 400);
+  assert.strictEqual(alloc.updatedDocs[0].paymentMethod, "Split");
+  // Newer bill (PE-002) gets remaining 300 (800 due -> 500 due)
+  assert.strictEqual(alloc.updatedDocs[1].billNo, "PE-002");
+  assert.strictEqual(alloc.updatedDocs[1].balanceDue, 500);
+  assert.strictEqual(alloc.updatedDocs[1].paidAmount, 300);
+
+  // Verify ZERO double-counting in financial summary!
+  const afterState = db.normalizeState({
+    bills: alloc.updatedDocs,
+    payments: [{ ...pay, allocatedAmount: alloc.allocatedAmount }],
+  });
+  const fin = db.computeFinancialSummary(afterState, "2026-12-01", "2026-12-31");
+  assert.strictEqual(fin.salesBilled, 1300);
+  assert.strictEqual(fin.salesCollected, 800); // 100 initial + 700 FIFO (NOT 1500!)
+  assert.strictEqual(fin.receivables, 500);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

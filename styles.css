@@ -421,3 +421,15 @@ button.status-pill { cursor: pointer; }
   .inv-trow.grand { color: #0f172a !important; border-top: 1.5px solid #0f172a !important; }
   .inv-foot { border-top: 1px dashed #cbd5e1 !important; padding: 12px 0 0 !important; margin-top: 10px; }
 }
+
+/* v8 Mobile vs Desktop Sidebar Item Visibility */
+.desk-only, .desk-label { display: none !important; }
+.mob-label { display: inline; }
+
+@media (min-width: 900px) {
+  .desk-only { display: flex !important; }
+  .desk-label { display: inline !important; }
+  .mob-label { display: none !important; }
+  .bottom-nav { overflow-y: auto; gap: 3px; }
+  .nav-btn { min-height: 40px; flex-shrink: 0; }
+}

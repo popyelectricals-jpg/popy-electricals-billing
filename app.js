@@ -335,8 +335,7 @@
           </div>
           <div id="fbLoginErr" class="err-text"></div>
           <button id="gateFbLoginBtn" class="btn btn-primary" style="width:100%;margin-bottom:8px" type="button">Sign In to Cloud</button>
-          <button id="gateForgotBtn" class="btn btn-secondary btn-sm" style="width:100%;margin-bottom:8px" type="button">Forgot / Reset Password?</button>
-          <button id="gateOfflineBtn" class="btn btn-secondary btn-sm" style="width:100%" type="button">Work Offline (Local Only)</button>
+          <button id="gateForgotBtn" class="btn btn-secondary btn-sm" style="width:100%" type="button">Forgot / Reset Password?</button>
         </div>
       `;
       $("#gateFbLoginBtn").addEventListener("click", async () => {
@@ -366,10 +365,6 @@
         if (!email) return showToast("Type your email above first.");
         const res = await DB.sendPasswordReset(email);
         showToast(res.ok ? `Password reset email sent to ${email}!` : res.error);
-      });
-      $("#gateOfflineBtn").addEventListener("click", () => {
-        offlineBypass = true;
-        showGate();
       });
       return;
     }

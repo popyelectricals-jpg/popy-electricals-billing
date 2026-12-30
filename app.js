@@ -5,7 +5,22 @@
   "use strict";
 
   const DB = window.POPY_DB;
+  const CRM = window.POPY_CRM;
   const CFG = window.POPY_CONFIG || {};
+  let buyerFilter = "all"; // all | due
+  const crmCtx = () => ({
+    openModal,
+    closeModal,
+    showToast,
+    openPhotoZoom,
+    openDocForParty: (partyType, party) => {
+      if (partyType === "supplier") {
+        openDocEditor("purchase", null, { supplierId: party.id, supplierName: party.name, supplierPhone: party.phone, supplierAddress: party.address, supplierGstin: party.gstin });
+      } else {
+        openDocEditor("bill", null, { customerId: party.id, customerName: party.name, customerPhone: party.phone, customerAddress: party.address, customerGstin: party.gstin });
+      }
+    },
+  });
 
   // Navigation state
   let activeTab = "dashboard"; // dashboard | sales | stock | reports | expenses
@@ -684,11 +699,25 @@
     }
 
     if (salesSub === "udhar") {
-      const ledger = groupLedger(state.bills, "customerName", "customerPhone");
+      const custs = state.customers || [];
+      const rows = custs.map((c) => ({ party: c, ledger: DB.computePartyLedger(c, "customer", state) }));
+      const totalDue = rows.reduce((s, r) => s + Math.max(0, r.ledger.balanceDue), 0);
       return `${subNav}
-        <div class="section-head"><h2>Pending / Credit Ledger</h2><span class="badge unpaid">Total: ${fmtMoney(ledger.reduce((s, g) => s + g.due, 0))}</span></div>
-        <div class="search-bar"><input id="udharSearchInput" class="input" placeholder="Search customer name or phone…" value="${esc(udharSearch)}" /></div>
-        <div id="udharListWrap">${renderLedgerListHtml(ledger, udharSearch, "customer")}</div>`;
+        <div class="section-head">
+          <h2>Buyers / Customers (${custs.length})</h2>
+          <button class="btn btn-primary btn-sm" id="addCustomerBtn" type="button">+ Add Buyer</button>
+        </div>
+        <div class="summary-row" style="margin-bottom:9px">
+          <div class="mini-stat"><div class="lbl">Buyers</div><div class="val">${custs.length}</div></div>
+          <div class="mini-stat"><div class="lbl">Total Due</div><div class="val" style="color:#fbbf24">${fmtMoney(totalDue)}</div></div>
+          <div class="mini-stat"><div class="lbl">With Balance</div><div class="val">${rows.filter((r) => r.ledger.balanceDue > 0).length}</div></div>
+        </div>
+        <div class="chips">
+          <button class="chip ${buyerFilter === "all" ? "active" : ""}" data-buyer-filter="all" type="button">All Buyers</button>
+          <button class="chip ${buyerFilter === "due" ? "active" : ""}" data-buyer-filter="due" type="button">Due Only</button>
+        </div>
+        <div class="search-bar"><input id="udharSearchInput" class="input" placeholder="Search buyer name, phone, GSTIN…" value="${esc(udharSearch)}" /></div>
+        <div id="udharListWrap">${renderPartyDirectoryHtml("customer", state, udharSearch)}</div>`;
     }
 
     const pendingBills = state.bills.filter((b) => b.status !== "Cancelled" && Number(b.balanceDue || 0) > 0);
@@ -768,6 +797,48 @@
           <button class="btn btn-secondary btn-sm" data-print-est="${esc(e.id)}" type="button">A4 Print</button>
           <button class="btn btn-secondary btn-sm" data-edit-est="${esc(e.id)}" type="button">Edit</button>
           <button class="btn btn-danger btn-sm" data-delete-est="${esc(e.id)}" type="button">Delete</button>
+        </div>
+      </div>`).join("");
+  }
+
+  function renderPartyDirectoryHtml(partyType, state, searchStr) {
+    const isSup = partyType === "supplier";
+    const list = (isSup ? state.suppliers : state.customers) || [];
+    const q = String(searchStr || "").trim().toLowerCase();
+    const enriched = list
+      .map((p) => ({ party: p, ledger: DB.computePartyLedger(p, partyType, state) }))
+      .filter(({ party, ledger }) => {
+        if (!isSup && buyerFilter === "due" && ledger.balanceDue <= 0) return false;
+        if (!q) return true;
+        return String(party.name || "").toLowerCase().includes(q) || String(party.phone || "").toLowerCase().includes(q) || String(party.gstin || "").toLowerCase().includes(q);
+      })
+      .sort((a, b) => b.ledger.balanceDue - a.ledger.balanceDue);
+
+    if (!enriched.length) {
+      return `<div class="empty-state">No ${isSup ? "suppliers" : "buyers"} yet. Tap <b>+ Add ${isSup ? "Supplier" : "Buyer"}</b> to create their full profile & ledger!</div>`;
+    }
+    return enriched.map(({ party, ledger }) => `
+      <div class="rec-card">
+        <div class="rec-top">
+          <div class="rec-left">
+            ${party.photoUrl ? `<img src="${esc(party.photoUrl)}" class="rec-thumb" data-zoom="${esc(party.photoUrl)}" data-ztitle="${esc(party.name)}" alt="Photo"/>` : ""}
+            <div>
+              <div class="rec-title">${esc(party.name)}</div>
+              <div class="rec-meta">${party.phone ? esc(party.phone) + " · " : ""}${esc(isSup ? party.category || "Wholesale" : party.type || "Retail")}${party.gstin ? " · GST: " + esc(party.gstin) : ""}</div>
+              <div class="muted">${isSup ? "Bought" : "Billed"}: ${fmtMoney(ledger.totalBilled)} · Paid: ${fmtMoney(ledger.totalPaid)}${party.note ? " · " + esc(party.note.slice(0, 32)) : ""}</div>
+            </div>
+          </div>
+          <div class="rec-amount">
+            <div class="total" style="color:${ledger.balanceDue > 0 ? "#fbbf24" : "#4ade80"}">${fmtMoney(ledger.balanceDue)}</div>
+            <div class="muted">${ledger.balanceDue > 0 ? (isSup ? "To Pay" : "Due") : "Settled"}</div>
+          </div>
+        </div>
+        <div class="rec-actions">
+          <button class="btn btn-primary btn-sm" data-open-ledger="${esc(party.id)}" data-lkind="${partyType}" type="button">View Ledger</button>
+          <button class="btn btn-ok btn-sm" data-add-pay="${esc(party.id)}" data-lkind="${partyType}" type="button">+ Payment</button>
+          <button class="btn btn-navy btn-sm" data-doc-party="${esc(party.id)}" data-lkind="${partyType}" type="button">+ ${isSup ? "Purchase" : "Bill"}</button>
+          <button class="btn btn-secondary btn-sm" data-edit-party="${esc(party.id)}" data-lkind="${partyType}" type="button">Edit</button>
+          ${party.phone ? `<a class="btn btn-secondary btn-sm" href="tel:${esc(party.phone)}">Call</a>` : ""}
         </div>
       </div>`).join("");
   }
@@ -863,23 +934,26 @@
     }
 
     if (stockSub === "suppliers") {
-      const actP = state.purchases.filter((p) => p.status !== "Cancelled");
-      const pTot = actP.reduce((s, p) => s + Number(p.total || 0), 0);
-      const pPaid = actP.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
-      const ledger = groupLedger(state.purchases, "supplierName", "supplierPhone");
-      const pDue = ledger.reduce((s, g) => s + g.due, 0);
+      const sups = state.suppliers || [];
+      const rows = sups.map((s) => ({ party: s, ledger: DB.computePartyLedger(s, "supplier", state) }));
+      const pTot = rows.reduce((s, r) => s + r.ledger.totalBilled, 0);
+      const pPaid = rows.reduce((s, r) => s + r.ledger.totalPaid, 0);
+      const pDue = rows.reduce((s, r) => s + Math.max(0, r.ledger.balanceDue), 0);
       return `${subNav}
         <div class="section-head">
-          <h2>Supplier Ledger</h2>
-          <button class="btn btn-primary btn-sm" id="newPurchaseBtn" type="button">+ Purchase Bill</button>
+          <h2>Suppliers (${sups.length})</h2>
+          <div style="display:flex;gap:5px">
+            <button class="btn btn-secondary btn-sm" id="newPurchaseBtn" type="button">+ Purchase</button>
+            <button class="btn btn-primary btn-sm" id="addSupplierBtn" type="button">+ Add Supplier</button>
+          </div>
         </div>
         <div class="summary-row" style="margin-bottom:10px">
           <div class="mini-stat"><div class="lbl">Total Bills</div><div class="val">${fmtMoney(pTot)}</div></div>
           <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:#4ade80">${fmtMoney(pPaid)}</div></div>
           <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:#fbbf24">${fmtMoney(pDue)}</div></div>
         </div>
-        <div class="search-bar"><input id="supSearchInput" class="input" placeholder="Search supplier name or phone…" value="${esc(supSearch)}" /></div>
-        <div id="supListWrap">${renderLedgerListHtml(ledger, supSearch, "supplier")}</div>`;
+        <div class="search-bar"><input id="supSearchInput" class="input" placeholder="Search supplier name, phone, GSTIN…" value="${esc(supSearch)}" /></div>
+        <div id="supListWrap">${renderPartyDirectoryHtml("supplier", state, supSearch)}</div>`;
     }
 
     if (stockSub === "reorder") {
@@ -1054,7 +1128,7 @@
   }
 
   // ---------- Unified Editor: Bill / Estimate / Purchase ----------
-  function openDocEditor(type, existingDoc) {
+  function openDocEditor(type, existingDoc, prefillParty) {
     const isBill = type === "bill";
     const isPur = type === "purchase";
     const isEst = type === "estimate";
@@ -1070,20 +1144,27 @@
           [noField]: nextNumber(col, pfx, noField),
           supplierBillNo: "",
           date: todayStr(),
+          [isPur ? "supplierId" : "customerId"]: "",
           [isPur ? "supplierName" : "customerName"]: "",
           [isPur ? "supplierPhone" : "customerPhone"]: "",
+          [isPur ? "supplierAddress" : "customerAddress"]: "",
+          [isPur ? "supplierGstin" : "customerGstin"]: "",
           items: [],
           discountType: "flat",
           discountValue: 0,
           taxEnabled: Boolean(s.taxEnabled),
           gstRate: Number(s.gstRate || 18),
           paidAmount: 0,
+          commissionType: "percent",
+          commissionValue: 0,
+          commissionAmount: 0,
           paymentMethod: "Unpaid",
           status: "Active",
           hidePrices: false,
           manualTotal: 0,
           photoUrl: "",
           note: isPur ? "" : s.defaultNote || "",
+          ...(prefillParty || {}),
         };
 
     const renderBody = () => {
@@ -1095,10 +1176,14 @@
             <div class="field"><label>Date</label><input id="docDate" class="input" type="date" value="${esc(doc.date)}" /></div>
             <div class="field"><label>Number</label><input id="docNo" class="input" value="${esc(doc[noField])}" /></div>
           </div>
-          <div class="row-2">
-            <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"}</label><input id="docPartyName" class="input" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
-            <div class="field"><label>Phone</label><input id="docPartyPhone" class="input" type="tel" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
+          <div class="picker-wrap">
+            <div class="row-2">
+              <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"} (type to search)</label><input id="docPartyName" class="input" autocomplete="off" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
+              <div class="field"><label>Phone</label><input id="docPartyPhone" class="input" type="tel" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
+            </div>
+            <div id="docPartyDropdown" class="picker-dropdown hidden" style="top:68px"></div>
           </div>
+          <div id="creditWarnBanner"></div>
           ${isPur ? `<div class="field"><label>Supplier Invoice #</label><input id="docSupBillNo" class="input" value="${esc(doc.supplierBillNo || "")}" /></div>
             <div class="field"><label>Quick Bill Total (₹) — optional if you only attach bill photo</label><input id="docManualTotal" class="input" type="number" step="any" placeholder="Leave 0 when adding items below" value="${doc.manualTotal || ""}" /></div>` : ""}
           ${isEst ? `<div class="switch-row">
@@ -1162,6 +1247,12 @@
               </div>
             </div>` : ""}
 
+          ${isBill && s.enableCommissionTracker !== false ? `
+            <div class="row-2">
+              <div class="field"><label>Commission Type (Electrician/Contractor)</label><select id="docCommType" class="select"><option value="percent" ${doc.commissionType === "percent" ? "selected" : ""}>Percent (%)</option><option value="flat" ${doc.commissionType === "flat" ? "selected" : ""}>Flat (₹)</option></select></div>
+              <div class="field"><label>Commission Value</label><input id="docCommVal" class="input" type="number" step="any" value="${doc.commissionValue || 0}" /></div>
+            </div>` : ""}
+
           <div class="field"><label>Note / Regards</label><textarea id="docNote" class="textarea">${esc(doc.note || "")}</textarea></div>
           <button id="saveDocBtn" class="btn btn-primary" style="width:100%" type="button">Save ${isBill ? "Bill (Deduct Stock)" : isPur ? "Purchase (Add Stock)" : "Estimate"}</button>
         `
@@ -1187,6 +1278,10 @@
         if (!isEst) {
           doc.paidAmount = Number($("#docPaid").value || 0);
           doc.paymentMethod = $("#docPayMethod").value;
+        }
+        if (isBill && $("#docCommType")) {
+          doc.commissionType = $("#docCommType").value;
+          doc.commissionValue = Number($("#docCommVal").value || 0);
         }
         doc.note = $("#docNote").value;
       };
@@ -1259,6 +1354,66 @@
         renderBody();
       });
 
+      const partyInp = $("#docPartyName");
+      const partyDd = $("#docPartyDropdown");
+      const showPartyDd = (q) => {
+        const list = isPur ? DB.getState().suppliers : DB.getState().customers;
+        const needle = String(q || "").trim().toLowerCase();
+        const matches = (list || []).filter((p) => !needle || String(p.name || "").toLowerCase().includes(needle) || String(p.phone || "").toLowerCase().includes(needle));
+        if (!matches.length) {
+          partyDd.innerHTML = needle
+            ? `<button class="picker-option" id="quickAddPartyOpt" type="button"><div><div class="picker-opt-name">+ Save "${esc(partyInp.value.trim())}" as New ${isPur ? "Supplier" : "Buyer"}</div></div></button>`
+            : `<div class="picker-option"><span class="muted">No saved ${isPur ? "suppliers" : "buyers"} yet.</span></div>`;
+        } else {
+          partyDd.innerHTML = matches.slice(0, 8).map((p) => {
+            const led = DB.computePartyLedger(p, isPur ? "supplier" : "customer", DB.getState());
+            return `<button class="picker-option" data-pick-party="${esc(p.id)}" type="button">
+              <div><div class="picker-opt-name">${esc(p.name)}</div><div class="picker-opt-sub">${esc(p.phone || "No phone")}${p.gstin ? " · " + esc(p.gstin) : ""}</div></div>
+              <div class="picker-opt-price" style="color:${led.balanceDue > 0 ? "#fbbf24" : "#4ade80"}">${led.balanceDue > 0 ? fmtMoney(led.balanceDue) + " due" : "Settled"}</div>
+            </button>`;
+          }).join("");
+        }
+        partyDd.classList.remove("hidden");
+        const qAdd = $("#quickAddPartyOpt");
+        if (qAdd) {
+          qAdd.addEventListener("click", () => {
+            const newP = {
+              id: genId(isPur ? "sup" : "cust"),
+              name: partyInp.value.trim(),
+              phone: $("#docPartyPhone").value.trim(),
+              gstin: "", address: "", openingBalance: 0, creditLimit: 0, photoUrl: "", note: "",
+              [isPur ? "category" : "type"]: isPur ? "Wholesale" : "Retail",
+            };
+            DB.upsertRecord(isPur ? "suppliers" : "customers", newP, `Quick-added ${isPur ? "supplier" : "buyer"} ${newP.name}`);
+            doc[isPur ? "supplierId" : "customerId"] = newP.id;
+            partyDd.classList.add("hidden");
+            showToast(`Saved ${newP.name}!`);
+          });
+        }
+        partyDd.querySelectorAll("[data-pick-party]").forEach((btn) =>
+          btn.addEventListener("click", () => {
+            const p = (isPur ? DB.getState().suppliers : DB.getState().customers).find((x) => x.id === btn.dataset.pickParty);
+            if (!p) return;
+            doc[isPur ? "supplierId" : "customerId"] = p.id;
+            doc[isPur ? "supplierName" : "customerName"] = p.name;
+            doc[isPur ? "supplierPhone" : "customerPhone"] = p.phone || "";
+            doc[isPur ? "supplierAddress" : "customerAddress"] = p.address || "";
+            doc[isPur ? "supplierGstin" : "customerGstin"] = p.gstin || "";
+            partyInp.value = p.name;
+            $("#docPartyPhone").value = p.phone || "";
+            partyDd.classList.add("hidden");
+            if (isBill && s.enableCreditLimitWarning !== false && Number(p.creditLimit || 0) > 0) {
+              const led = DB.computePartyLedger(p, "customer", DB.getState());
+              if (led.balanceDue >= Number(p.creditLimit)) {
+                $("#creditWarnBanner").innerHTML = `<div class="badge unpaid" style="display:block;padding:7px 10px;margin-bottom:8px">⚠ Credit limit reached! Due ${fmtMoney(led.balanceDue)} / Limit ${fmtMoney(p.creditLimit)}</div>`;
+              } else $("#creditWarnBanner").innerHTML = "";
+            }
+          })
+        );
+      };
+      partyInp.addEventListener("focus", () => showPartyDd(partyInp.value));
+      partyInp.addEventListener("input", () => showPartyDd(partyInp.value));
+
       const searchEl = $("#docItemSearch");
       const dd = $("#docItemDropdown");
       const showDd = (q) => {
@@ -1279,7 +1434,17 @@
             if (!it) return;
             const ex = doc.items.find((l) => l.itemId === it.id);
             if (ex) ex.qty = Number(ex.qty || 0) + 1;
-            else doc.items.push({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: Number(it.price || 0), warranty: it.warranty || "" });
+            else {
+              let rate = Number(it.price || 0);
+              if (isBill && s.enableLastPriceMemory !== false) {
+                const last = DB.getLastSoldPrice(doc.customerId, doc.customerPhone, it.id, DB.getState().bills);
+                if (last && last.price > 0) {
+                  rate = last.price;
+                  showToast(`Last sold price applied: ${fmtMoney(last.price)} (${last.billNo})`);
+                }
+              }
+              doc.items.push({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
+            }
             renderBody();
           })
         );
@@ -1307,6 +1472,13 @@
           nt = { ...nt, subtotal: total, total, paidAmount: paid, balanceDue: Math.max(0, Math.round((total - paid) * 100) / 100) };
         }
         const saved = { ...doc, ...nt, paidAmount: isEst ? 0 : nt.paidAmount, balanceDue: isEst ? 0 : nt.balanceDue };
+        if (isBill && Number(saved.commissionValue || 0) > 0) {
+          saved.commissionAmount = saved.commissionType === "percent"
+            ? Math.round((saved.total * Number(saved.commissionValue)) / 100 * 100) / 100
+            : Number(saved.commissionValue);
+        } else {
+          saved.commissionAmount = 0;
+        }
 
         let stockUpdate = null;
         if (isBill) stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(existingDoc || null, saved));
@@ -1785,6 +1957,8 @@
             <div class="inv-meta-title">Bill To</div>
             <div style="font-size:14px;font-weight:800">${esc(doc.customerName || "Walk-in Customer")}</div>
             ${doc.customerPhone ? `<div>Phone: ${esc(doc.customerPhone)}</div>` : ""}
+            ${doc.customerAddress ? `<div>${esc(doc.customerAddress)}</div>` : ""}
+            ${doc.customerGstin ? `<div>GSTIN: ${esc(doc.customerGstin)}</div>` : ""}
           </div>
           <div class="inv-meta-box">
             <div class="inv-meta-title">${isEstimate ? "Estimate Details" : "Invoice Details"}</div>
@@ -1917,6 +2091,13 @@
         <div class="field"><label>Default Note / Regards</label><textarea id="setNote" class="textarea">${esc(s.defaultNote || "")}</textarea></div>
         <div class="field"><label>GSTIN (optional — shown on A4 & HD Receipt)</label><input id="setGstin" class="input" placeholder="e.g. 32ABCDE1234F1Z5" value="${esc(s.gstin || "")}" /></div>
         <div class="field"><label>Invoice Terms & Conditions</label><textarea id="setTerms" class="textarea">${esc(s.termsText || "")}</textarea></div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
+        <h4 style="margin:0 0 8px">Feature Toggles</h4>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Credit Limit Warning</div></div><input id="togCredit" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCreditLimitWarning !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Last-Sold Price Memory</div></div><input id="togLastPrice" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableLastPriceMemory !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Electrician Commission Tracker</div></div><input id="togComm" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCommissionTracker !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Statement HD PNG Share</div></div><input id="togStmt" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableStatementShare !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Standalone Payment Receipt PNG</div></div><input id="togPayRec" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enablePaymentReceipt !== false ? "checked" : ""}/></div>
         <div class="row-2">
           <div class="field"><label>UPI ID</label><input id="setUpiId" class="input" value="${esc(s.upiId || "")}" /></div>
           <div class="field"><label>UPI Payee</label><input id="setUpiName" class="input" value="${esc(s.upiName || "")}" /></div>
@@ -1984,6 +2165,11 @@
         defaultNote: $("#setNote").value,
         gstin: $("#setGstin").value.trim().toUpperCase(),
         termsText: $("#setTerms").value.trim(),
+        enableCreditLimitWarning: $("#togCredit").checked,
+        enableLastPriceMemory: $("#togLastPrice").checked,
+        enableCommissionTracker: $("#togComm").checked,
+        enableStatementShare: $("#togStmt").checked,
+        enablePaymentReceipt: $("#togPayRec").checked,
         upiId: $("#setUpiId").value.trim(),
         upiName: $("#setUpiName").value.trim(),
         googleReviewUrl: $("#setReview").value.trim(),
@@ -2155,6 +2341,27 @@
       DB.deleteRecord("purchases", p.id, `Deleted ${p.purchaseNo}`, DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(p, null)));
     }));
 
+    document.querySelectorAll("[data-open-ledger]").forEach((b) => b.addEventListener("click", () => {
+      const kind = b.dataset.lkind;
+      const p = (kind === "supplier" ? state.suppliers : state.customers).find((x) => x.id === b.dataset.openLedger);
+      if (p) CRM.openPartyLedgerModal(p, kind, crmCtx());
+    }));
+    document.querySelectorAll("[data-add-pay]").forEach((b) => b.addEventListener("click", () => {
+      const kind = b.dataset.lkind;
+      const p = (kind === "supplier" ? state.suppliers : state.customers).find((x) => x.id === b.dataset.addPay);
+      if (p) CRM.openRecordPaymentModal(p, kind, crmCtx());
+    }));
+    document.querySelectorAll("[data-doc-party]").forEach((b) => b.addEventListener("click", () => {
+      const kind = b.dataset.lkind;
+      const p = (kind === "supplier" ? state.suppliers : state.customers).find((x) => x.id === b.dataset.docParty);
+      if (p) crmCtx().openDocForParty(kind, p);
+    }));
+    document.querySelectorAll("[data-edit-party]").forEach((b) => b.addEventListener("click", () => {
+      const kind = b.dataset.lkind;
+      const p = (kind === "supplier" ? state.suppliers : state.customers).find((x) => x.id === b.dataset.editParty);
+      if (p) CRM.openPartyEditor(kind, p, crmCtx());
+    }));
+
     document.querySelectorAll("[data-ledger-pay]").forEach((b) => b.addEventListener("click", () => {
       const kind = b.dataset.lkind;
       const list = groupLedger(kind === "customer" ? state.bills : state.purchases, kind === "customer" ? "customerName" : "supplierName", kind === "customer" ? "customerPhone" : "supplierPhone");
@@ -2218,10 +2425,13 @@
     // Non-flickering live search (Bug Fix #7: updates list container only!)
     on("#billSearchInput", "input", (e) => { billSearch = e.target.value; $("#billListWrap").innerHTML = renderBillsListHtml(state); bindDynamicListClicks(state); });
     on("#estSearchInput", "input", (e) => { estSearch = e.target.value; $("#estListWrap").innerHTML = renderEstListHtml(state); bindDynamicListClicks(state); });
-    on("#udharSearchInput", "input", (e) => { udharSearch = e.target.value; $("#udharListWrap").innerHTML = renderLedgerListHtml(groupLedger(state.bills, "customerName", "customerPhone"), udharSearch, "customer"); bindDynamicListClicks(state); });
+    on("#addSupplierBtn", "click", () => CRM.openPartyEditor("supplier", null, crmCtx()));
+    on("#addCustomerBtn", "click", () => CRM.openPartyEditor("customer", null, crmCtx()));
+    document.querySelectorAll("[data-buyer-filter]").forEach((b) => b.addEventListener("click", () => { buyerFilter = b.dataset.buyerFilter; render(); }));
+    on("#udharSearchInput", "input", (e) => { udharSearch = e.target.value; $("#udharListWrap").innerHTML = renderPartyDirectoryHtml("customer", state, udharSearch); bindDynamicListClicks(state); });
     on("#itemSearchInput", "input", (e) => { itemSearch = e.target.value; $("#itemListWrap").innerHTML = renderItemsListHtml(state); bindDynamicListClicks(state); });
     on("#purSearchInput", "input", (e) => { purSearch = e.target.value; $("#purListWrap").innerHTML = renderPurchasesListHtml(state); bindDynamicListClicks(state); });
-    on("#supSearchInput", "input", (e) => { supSearch = e.target.value; $("#supListWrap").innerHTML = renderLedgerListHtml(groupLedger(state.purchases, "supplierName", "supplierPhone"), supSearch, "supplier"); bindDynamicListClicks(state); });
+    on("#supSearchInput", "input", (e) => { supSearch = e.target.value; $("#supListWrap").innerHTML = renderPartyDirectoryHtml("supplier", state, supSearch); bindDynamicListClicks(state); });
     on("#expSearchInput", "input", (e) => { expSearch = e.target.value; render(); $("#expSearchInput")?.focus(); });
     on("#warSearchInput", "input", (e) => { warSearch = e.target.value; if ($("#warListWrap")) $("#warListWrap").innerHTML = renderWarrantyListHtml(state); });
 

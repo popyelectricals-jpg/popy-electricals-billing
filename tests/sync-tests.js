@@ -201,4 +201,38 @@ test("17. Multi-photo normalization merges legacy photoUrl & photoUrls[] safely"
   );
 });
 
+test("18. Word-level alpha search ranks full-prefix -> 2nd-word match -> substring A-Z", () => {
+  const items = [
+    { name: "XYZ LEDLIGHT" },
+    { name: "HAVELLS 9W BULB" },
+    { name: "BAJAJ BULB 12W" },
+    { name: "BULB HOLDER" },
+    { name: "AMBULB TEST" },
+  ];
+  const sorted = db.sortSearchAlpha(items, "bulb", (i) => i.name);
+  assert.deepStrictEqual(
+    sorted.map((i) => i.name),
+    ["BULB HOLDER", "BAJAJ BULB 12W", "HAVELLS 9W BULB", "AMBULB TEST", "XYZ LEDLIGHT"]
+  );
+});
+
+test("19. Unified financial summary counts standalone payments so Due drops accurately", () => {
+  const state = db.normalizeState({
+    bills: [
+      { id: "b1", date: "2026-12-30", total: 1000, paidAmount: 200, cashPaid: 200, upiPaid: 0, status: "Active" },
+    ],
+    payments: [
+      { id: "p1", date: "2026-12-30", partyType: "customer", amount: 500, method: "UPI" },
+    ],
+    expenses: [{ id: "e1", date: "2026-12-30", amount: 100 }],
+  });
+  const fin = db.computeFinancialSummary(state, "2026-12-30", "2026-12-30");
+  assert.strictEqual(fin.salesBilled, 1000);
+  assert.strictEqual(fin.salesCollected, 700);
+  assert.strictEqual(fin.cashCollected, 200);
+  assert.strictEqual(fin.upiCollected, 500);
+  assert.strictEqual(fin.receivables, 300);
+  assert.strictEqual(fin.netProfitCash, 600);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

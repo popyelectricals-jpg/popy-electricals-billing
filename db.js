@@ -440,14 +440,18 @@
 
     standalonePays.forEach((pay) => {
       const amt = Number(pay.amount || 0);
-      totalPaid += amt;
+      // Only add unallocated remainder to totalPaid so FIFO-allocated bill payments are NEVER double-counted!
+      const allocated = Number(pay.allocatedAmount || 0);
+      const unalloc = Math.max(0, Math.round((amt - allocated) * 100) / 100);
+      totalPaid += unalloc;
       events.push({
         kind: "payment",
         date: String(pay.date || ""),
         sortTs: parseTs(pay.date || pay.updatedAt) + 2,
-        title: `Payment (${pay.method || "Cash"})${pay.reference ? " · Ref: " + pay.reference : ""}`,
+        title: `Payment (${pay.method || "Cash"})${pay.reference ? " · Ref: " + pay.reference : ""}${allocated > 0 ? " (applied to bills)" : ""}`,
         debit: 0,
-        credit: amt,
+        credit: unalloc,
+        displayCredit: amt,
         payment: pay,
       });
     });
@@ -601,6 +605,36 @@
   }
 
   /**
+   * When a Bill or Purchase is cancelled or deleted, reverse/remove any FIFO payment
+   * allocations pointing to `docId` so orphaned payments NEVER inflate Total Income / Profit!
+   */
+  function cleanupPaymentsForDoc(docId, appState) {
+    const id = String(docId || "");
+    if (!id) return { updatedPayments: [], deletedPaymentIds: [] };
+    const updatedPayments = [];
+    const deletedPaymentIds = [];
+    ((appState && appState.payments) || []).forEach((pay) => {
+      if (!pay || !Array.isArray(pay.allocations) || !pay.allocations.length) return;
+      const had = pay.allocations.some((a) => a && String(a.docId) === id);
+      if (!had) return;
+      const remaining = pay.allocations.filter((a) => a && String(a.docId) !== id);
+      if (!remaining.length) {
+        // Payment belonged exclusively to this deleted/cancelled bill -> delete it cleanly!
+        deletedPaymentIds.push(pay.id);
+      } else {
+        const nextAlloc = Math.round(remaining.reduce((s, a) => s + Number(a.amount || 0), 0) * 100) / 100;
+        updatedPayments.push({
+          ...pay,
+          amount: nextAlloc,
+          allocatedAmount: nextAlloc,
+          allocations: remaining,
+        });
+      }
+    });
+    return { updatedPayments, deletedPaymentIds };
+  }
+
+  /**
    * Allocate a standalone payment oldest-first (FIFO) across a party's unpaid/partial
    * Bills (for customers) or Purchases (for suppliers).
    * Returns { updatedDocs, allocatedAmount, allocations }.
@@ -748,6 +782,7 @@
     sortSearchAlpha,
     computeFinancialSummary,
     allocatePaymentToDocs,
+    cleanupPaymentsForDoc,
     normalizePhotos,
     normalizeState,
     createEmptyState,
@@ -778,6 +813,7 @@
   let needsGsPinHandler = null;
   let authChangeHandler = null;
   let syncInFlight = null;
+  let pendingSyncAfterFlight = false;
   let syncDebounceTimer = null;
   let storageWarningShown = false;
 
@@ -942,7 +978,20 @@
 
   async function signInEmailPassword(email, password) {
     if (!initFirebase()) throw new Error("Firebase is not initialized.");
-    const res = await fbAuth.signInWithEmailAndPassword(String(email || "").trim(), String(password || ""));
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const res = await fbAuth.signInWithEmailAndPassword(cleanEmail, String(password || ""));
+    if (cleanEmail !== "popyelectricals@gmail.com" && fbDb) {
+      try {
+        const doc = await fbDb.collection("allowedUsers").doc(cleanEmail).get({ source: "server" });
+        if (!doc.exists || !doc.data() || doc.data().active !== true) {
+          await fbAuth.signOut();
+          throw new Error("This account has been blocked or is not authorized by the owner.");
+        }
+      } catch (err) {
+        if (err && /blocked|authorized/i.test(String(err.message || ""))) throw err;
+        // If offline or rules unreachable, allow cached sign-in to proceed safely
+      }
+    }
     return res.user;
   }
 
@@ -1157,7 +1206,10 @@
       if (!opts.silentIfNoPin && needsGsPinHandler) needsGsPinHandler();
       return { ok: false, needsPin: true, error: syncStatus.sheetsError };
     }
-    if (syncInFlight) return syncInFlight;
+    if (syncInFlight) {
+      pendingSyncAfterFlight = true;
+      return syncInFlight;
+    }
 
     syncStatus.syncing = true;
     notify();
@@ -1212,13 +1264,12 @@
           },
           settings: data.settings || null,
         };
-        const prevSig = `${state.bills.length}:${state.estimates.length}:${state.purchases.length}:${state.items.length}:${state.expenses.length}:${state.auditLog.length}`;
         const merged = mergeStates(state, remoteState, cfg);
-        const nextSig = `${merged.bills.length}:${merged.estimates.length}:${merged.purchases.length}:${merged.items.length}:${merged.expenses.length}:${merged.auditLog.length}`;
         syncStatus.sheetsConnected = true;
         syncStatus.sheetsError = "";
         syncStatus.lastSyncAt = merged.lastSyncAt;
-        saveLocal(merged, prevSig === nextSig);
+        // Always notify so edits/cancellations/payments from other devices refresh Total Income immediately!
+        saveLocal(merged, false);
         return { ok: true };
       } catch (e) {
         syncStatus.sheetsConnected = false;
@@ -1228,6 +1279,10 @@
         syncStatus.syncing = false;
         syncInFlight = null;
         notify();
+        if (pendingSyncAfterFlight) {
+          pendingSyncAfterFlight = false;
+          scheduleSheetsSync();
+        }
       }
     })();
 
@@ -1461,6 +1516,7 @@
   }
 
   async function addStaffUser(email, password, name) {
+    if (!fbDb || !window.firebase) return { ok: false, error: "Firebase not ready." };
     const cleanEmail = String(email || "").trim().toLowerCase();
     if (!cleanEmail || !password || String(password).length < 6) {
       return { ok: false, error: "Valid email and 6+ character password required." };

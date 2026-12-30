@@ -428,4 +428,12 @@ test("30. Inclusive GST keeps ₹1,000 bill exact (no ₹1,180 overcharge on Ful
   assert.strictEqual(Math.round((incl.taxable + incl.cgst + incl.sgst) * 100) / 100, 1000);
 });
 
+test("31. db.js guards Sheets sync against auto-retry lockout on Invalid TEAM_PIN", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../db.js"), "utf8");
+  assert.ok(src.includes("let sheetsPinRejected = false;"));
+  assert.ok(src.includes("if (sheetsPinRejected && !opts.force)"));
+  assert.ok(src.includes("isSheetsPinRejected: () => sheetsPinRejected"));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

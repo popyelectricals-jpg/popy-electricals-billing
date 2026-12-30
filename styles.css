@@ -701,6 +701,62 @@ button.status-pill { cursor: pointer; }
   }
 }
 
+/* v23 Audit Fixes: Light/Dark color-scheme, Contrast, iOS Safe Areas, 360px Overflow & Print */
+:root { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+.rec-amount .due { color: #b45309; }
+[data-theme="dark"] .rec-amount .due { color: #fbbf24; }
+.badge.dup { background: #f3e8ff; color: #6b21a8; border-color: #d8b4fe; }
+[data-theme="dark"] .badge.dup { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; border-color: rgba(168, 85, 247, 0.35); }
+[data-lf="warranty"] { color: var(--text) !important; }
+.section-head { flex-wrap: wrap; gap: 8px; }
+.switch-row { flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 899px) {
+  .app-header {
+    padding-top: env(safe-area-inset-top);
+    height: calc(var(--header-h) + env(safe-area-inset-top));
+  }
+  .bottom-nav {
+    padding-bottom: env(safe-area-inset-bottom);
+    height: calc(var(--nav-h) + env(safe-area-inset-bottom));
+  }
+  .app-main {
+    padding-bottom: calc(var(--nav-h) + 32px + env(safe-area-inset-bottom));
+  }
+  .modal-sheet {
+    max-height: 92dvh;
+    padding-bottom: calc(28px + env(safe-area-inset-bottom));
+  }
+  .input, .select, .textarea { font-size: 16px; }
+}
+
+@media (max-width: 420px) {
+  .quick-actions { grid-template-columns: repeat(2, 1fr) !important; }
+  .quick-actions .btn { font-size: 13.5px; padding: 0 8px; }
+  .brand-logo { width: 38px; height: 38px; }
+  .brand-title { font-size: 16px; }
+}
+
+@media (min-width: 900px) {
+  .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)) !important; }
+  #billListWrap, #estListWrap, #purListWrap, #itemListWrap, #udharListWrap, #supListWrap {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  #billListWrap .rec-card, #estListWrap .rec-card, #purListWrap .rec-card, #itemListWrap .rec-card, #udharListWrap .rec-card, #supListWrap .rec-card {
+    margin-bottom: 0;
+  }
+}
+
+@media print {
+  @page { size: A4; margin: 10mm; }
+  .inv-shell { overflow: visible !important; }
+  .inv-table thead { display: table-header-group; }
+  .inv-table tr, .inv-bottom, .inv-foot { break-inside: avoid; page-break-inside: avoid; }
+  .inv-table td:last-child, .inv-trow span:last-child { white-space: nowrap; }
+}
+
 /* v16 Bright Uncluttered Add Items Panel */
 .add-items-panel {
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));

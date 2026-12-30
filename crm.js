@@ -60,14 +60,16 @@
       ctx.openModal(
         `${existing ? "Edit" : "Add"} ${isSup ? "Supplier" : "Buyer / Customer"}`,
         `
-          <div class="photo-bar">
-            ${party.photoUrl ? `<img src="${esc(party.photoUrl)}" class="photo-preview" alt="Photo"/>` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">📷</div>`}
-            <div style="flex:1">
+          <div class="photo-bar" style="flex-direction:column;align-items:stretch">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
               <div style="font-size:12px;font-weight:700">${isSup ? "Supplier Photos" : "Buyer Photos"} (Google Drive)</div>
-              <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery<input id="pPhotoInput" type="file" accept="image/*" multiple hidden/></label>
                 <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="pCamInput" type="file" accept="image/*" capture="environment" hidden/></label>
               </div>
+            </div>
+            <div class="photo-strip">
+              ${DB.normalizePhotos(party).map((u, idx) => `<div class="photo-chip"><img src="${esc(u)}" data-p-zoom="${esc(u)}" alt="Photo"/><button class="photo-rm" data-p-rm-photo="${idx}" type="button">✕</button></div>`).join("")}
             </div>
           </div>
           <div class="field"><label>${isSup ? "Supplier Name" : "Customer Name"} *</label><input id="pName" class="input" placeholder="e.g. Rajesh Electricals" value="${esc(party.name)}"/></div>
@@ -111,6 +113,13 @@
       };
       document.getElementById("pPhotoInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
       document.getElementById("pCamInput").addEventListener("change", (e) => uploadPartyFiles(e.target.files));
+      document.querySelectorAll("[data-p-rm-photo]").forEach((btn) => btn.addEventListener("click", () => {
+        party.photoUrls = DB.normalizePhotos(party);
+        party.photoUrls.splice(Number(btn.dataset.pRmPhoto), 1);
+        party.photoUrl = party.photoUrls[0] || "";
+        draw();
+      }));
+      document.querySelectorAll("[data-p-zoom]").forEach((img) => img.addEventListener("click", () => ctx.openPhotoZoom(img.dataset.pZoom, party.name)));
 
       document.getElementById("savePartyBtn").addEventListener("click", () => {
         const name = document.getElementById("pName").value.trim();
@@ -246,14 +255,16 @@
             <div class="muted">Current Balance ${partyType === "supplier" ? "to Pay" : "Due"}</div>
             <div style="font-size:22px;font-weight:800;color:#fbbf24">${fmtMoney(ledger.balanceDue)}</div>
           </div>
-          <div class="photo-bar">
-            ${pay.photoUrl ? `<img src="${esc(pay.photoUrl)}" class="photo-preview" alt="Proof"/>` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">🧾</div>`}
-            <div style="flex:1">
+          <div class="photo-bar" style="flex-direction:column;align-items:stretch">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
               <div style="font-size:12px;font-weight:700">Cheque / Payment Proof Photo (Drive)</div>
-              <div style="display:flex;gap:6px;margin-top:4px;flex-wrap:wrap">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery<input id="payPhotoInput" type="file" accept="image/*" multiple hidden/></label>
                 <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="payCamInput" type="file" accept="image/*" capture="environment" hidden/></label>
               </div>
+            </div>
+            <div class="photo-strip">
+              ${DB.normalizePhotos(pay).map((u, idx) => `<div class="photo-chip"><img src="${esc(u)}" data-pay-zoom="${esc(u)}" alt="Proof"/><button class="photo-rm" data-pay-rm-photo="${idx}" type="button">✕</button></div>`).join("")}
             </div>
           </div>
           <div class="row-2">
@@ -290,6 +301,13 @@
       };
       document.getElementById("payPhotoInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
       document.getElementById("payCamInput").addEventListener("change", (e) => uploadPayFiles(e.target.files));
+      document.querySelectorAll("[data-pay-rm-photo]").forEach((btn) => btn.addEventListener("click", () => {
+        pay.photoUrls = DB.normalizePhotos(pay);
+        pay.photoUrls.splice(Number(btn.dataset.payRmPhoto), 1);
+        pay.photoUrl = pay.photoUrls[0] || "";
+        draw();
+      }));
+      document.querySelectorAll("[data-pay-zoom]").forEach((img) => img.addEventListener("click", () => ctx.openPhotoZoom(img.dataset.payZoom, party.name)));
 
       document.getElementById("savePayBtn").addEventListener("click", () => {
         const amt = Number(document.getElementById("payAmt").value || 0);
@@ -443,7 +461,7 @@
                     <div class="muted">${ev.date === "0000-00-00" ? "Opening" : esc(ev.date)} ${photo ? "· 📷 Proof" : ""}</div>
                   </div>
                   <div style="text-align:right">
-                    <div style="font-weight:800;color:${ev.debit > 0 ? "#f3f6fb" : "#4ade80"}">${ev.debit > 0 ? "+" + fmtMoney(ev.debit) : "-" + fmtMoney(ev.credit)}</div>
+                    <div style="font-weight:800;color:${ev.debit > 0 ? "var(--text)" : "var(--ok)"}">${ev.debit > 0 ? "+" + fmtMoney(ev.debit) : "-" + fmtMoney(ev.displayCredit !== undefined ? ev.displayCredit : ev.credit)}</div>
                     <div class="muted">Bal: ${fmtMoney(ev.runningBalance)}</div>
                   </div>
                 </summary>

@@ -179,4 +179,26 @@ test("15. Last-sold price memory returns latest customer-specific rate", () => {
   assert.strictEqual(last.billNo, "PE-005");
 });
 
+test("16. Alphabetical search sort puts prefix matches first then A-Z", () => {
+  const items = [
+    { name: "Zebra Switch" },
+    { name: "Alpha LED" },
+    { name: "LED Bulb 9W" },
+    { name: "Beta LED" },
+    { name: "LED Tube 20W" },
+  ];
+  const sorted = db.sortSearchAlpha(items, "led", (i) => i.name);
+  assert.deepStrictEqual(
+    sorted.map((i) => i.name),
+    ["LED Bulb 9W", "LED Tube 20W", "Alpha LED", "Beta LED", "Zebra Switch"]
+  );
+});
+
+test("17. Multi-photo normalization merges legacy photoUrl & photoUrls[] safely", () => {
+  assert.deepStrictEqual(
+    db.normalizePhotos({ photoUrl: "https://a/1.jpg", photoUrls: ["https://a/2.jpg", "https://a/1.jpg"] }),
+    ["https://a/2.jpg", "https://a/1.jpg"]
+  );
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

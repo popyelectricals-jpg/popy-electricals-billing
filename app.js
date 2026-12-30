@@ -13,6 +13,7 @@
     closeModal,
     showToast,
     openPhotoZoom,
+    refresh: () => render(),
     openDocForParty: (partyType, party) => {
       if (partyType === "supplier") {
         openDocEditor("purchase", null, { supplierId: party.id, supplierName: party.name, supplierPhone: party.phone, supplierAddress: party.address, supplierGstin: party.gstin });
@@ -521,8 +522,8 @@
     const totalPurchases = activePurchases.reduce((s, p) => s + Number(p.total || 0), 0);
     const supplierPayable = activePurchases.reduce((s, p) => s + Number(p.balanceDue || 0), 0);
     const totalExpenses = state.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const cash = activeBills.filter((b) => b.paymentMethod === "Cash").reduce((s, b) => s + Number(b.paidAmount || 0), 0);
-    const upi = activeBills.filter((b) => b.paymentMethod === "UPI").reduce((s, b) => s + Number(b.paidAmount || 0), 0);
+    const cash = activeBills.reduce((s, b) => s + Number(b.cashPaid !== undefined ? b.cashPaid : (b.paymentMethod === "Cash" ? b.paidAmount : 0) || 0), 0);
+    const upi = activeBills.reduce((s, b) => s + Number(b.upiPaid !== undefined ? b.upiPaid : (b.paymentMethod === "UPI" ? b.paidAmount : 0) || 0), 0);
     const reorderList = DB.rankLowStockItems(state.items, state.bills, 30);
 
     return `
@@ -805,14 +806,17 @@
     const isSup = partyType === "supplier";
     const list = (isSup ? state.suppliers : state.customers) || [];
     const q = String(searchStr || "").trim().toLowerCase();
-    const enriched = list
-      .map((p) => ({ party: p, ledger: DB.computePartyLedger(p, partyType, state) }))
-      .filter(({ party, ledger }) => {
-        if (!isSup && buyerFilter === "due" && ledger.balanceDue <= 0) return false;
-        if (!q) return true;
-        return String(party.name || "").toLowerCase().includes(q) || String(party.phone || "").toLowerCase().includes(q) || String(party.gstin || "").toLowerCase().includes(q);
-      })
-      .sort((a, b) => b.ledger.balanceDue - a.ledger.balanceDue);
+    const enriched = DB.sortSearchAlpha(
+      list
+        .map((p) => ({ party: p, ledger: DB.computePartyLedger(p, partyType, state) }))
+        .filter(({ party, ledger }) => {
+          if (!isSup && buyerFilter === "due" && ledger.balanceDue <= 0) return false;
+          if (!q) return true;
+          return String(party.name || "").toLowerCase().includes(q) || String(party.phone || "").toLowerCase().includes(q) || String(party.gstin || "").toLowerCase().includes(q);
+        }),
+      q,
+      (x) => x.party.name
+    );
 
     if (!enriched.length) {
       return `<div class="empty-state">No ${isSup ? "suppliers" : "buyers"} yet. Tap <b>+ Add ${isSup ? "Supplier" : "Buyer"}</b> to create their full profile & ledger!</div>`;
@@ -869,11 +873,15 @@
 
   function renderItemsListHtml(state) {
     const q = itemSearch.trim().toLowerCase();
-    const list = state.items.filter((i) => {
-      if (itemCategory !== "All" && (i.category || "General") !== itemCategory) return false;
-      if (!q) return true;
-      return String(i.name || "").toLowerCase().includes(q) || String(i.sku || "").toLowerCase().includes(q) || String(i.category || "").toLowerCase().includes(q);
-    });
+    const list = DB.sortSearchAlpha(
+      state.items.filter((i) => {
+        if (itemCategory !== "All" && (i.category || "General") !== itemCategory) return false;
+        if (!q) return true;
+        return String(i.name || "").toLowerCase().includes(q) || String(i.sku || "").toLowerCase().includes(q) || String(i.category || "").toLowerCase().includes(q);
+      }),
+      q,
+      (i) => i.name
+    );
     if (!list.length) return `<div class="empty-state">No items found. Tap <b>+ Add Item</b>, <b>Sync Sheet</b>, or <b>Load Starters</b>.</div>`;
     return list.map((it) => {
       const isLow = Number(it.stock || 0) <= Number(it.lowStock || 0);
@@ -1155,6 +1163,8 @@
           taxEnabled: Boolean(s.taxEnabled),
           gstRate: Number(s.gstRate || 18),
           paidAmount: 0,
+          cashPaid: 0,
+          upiPaid: 0,
           commissionType: "percent",
           commissionValue: 0,
           commissionAmount: 0,
@@ -1163,6 +1173,7 @@
           hidePrices: false,
           manualTotal: 0,
           photoUrl: "",
+          photoUrls: [],
           note: isPur ? (s.purchaseNote || "") : isEst ? (s.estimateRegards || "Thank you for inquiring with POPY ELECTRICALS. Looking forward to serving you!") : (s.billRegards || s.defaultNote || ""),
           ...(prefillParty || {}),
         };
@@ -1233,17 +1244,27 @@
 
           ${!isEst ? `
             <div class="row-2">
-              <div class="field"><label>Paid (₹)</label><input id="docPaid" class="input" type="number" step="any" value="${doc.paidAmount}" /></div>
-              <div class="field"><label>Method</label><select id="docPayMethod" class="select"><option value="Unpaid" ${doc.paymentMethod === "Unpaid" ? "selected" : ""}>Unpaid</option><option value="Cash" ${doc.paymentMethod === "Cash" ? "selected" : ""}>Cash</option><option value="UPI" ${doc.paymentMethod === "UPI" ? "selected" : ""}>UPI</option></select></div>
+              <div class="field"><label>Cash Paid (₹)</label><input id="docCashPaid" class="input" type="number" step="any" value="${doc.cashPaid !== undefined ? doc.cashPaid : (doc.paymentMethod === "Cash" ? doc.paidAmount : 0)}" /></div>
+              <div class="field"><label>UPI Paid (₹)</label><input id="docUpiPaid" class="input" type="number" step="any" value="${doc.upiPaid !== undefined ? doc.upiPaid : (doc.paymentMethod === "UPI" ? doc.paidAmount : 0)}" /></div>
             </div>
-            <button id="markFullPaidBtn" class="btn btn-secondary btn-sm" style="margin-bottom:9px" type="button">Mark Fully Paid</button>` : ""}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px">
+              <button id="markCashPaidBtn" class="btn btn-ok btn-sm" type="button">Full Cash</button>
+              <button id="markUpiPaidBtn" class="btn btn-navy btn-sm" type="button">Full UPI + QR</button>
+              <button id="markUnpaidBtn" class="btn btn-secondary btn-sm" type="button">Unpaid</button>
+            </div>
+            <div id="upiQrPreviewWrap"></div>` : ""}
 
           ${!isEst ? `
-            <div class="photo-bar">
-              ${doc.photoUrl ? `<img src="${esc(doc.photoUrl)}" class="photo-preview" alt="Photo" />` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">📷</div>`}
-              <div style="flex:1">
-                <div style="font-size:12px;font-weight:700">${isPur ? "Purchase Bill Photo" : "Sale Bill Photo"}</div>
-                <label class="btn btn-secondary btn-sm" style="margin-top:4px;cursor:pointer">Upload Photo<input id="docPhotoInput" type="file" accept="image/*" capture="environment" hidden /></label>
+            <div class="photo-bar" style="flex-direction:column;align-items:stretch">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div style="font-size:12px;font-weight:700">${isPur ? "Purchase Bill Photos" : "Sale Bill Photos"} (Multiple allowed)</div>
+                <div style="display:flex;gap:6px">
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery / Files<input id="docPhotoInput" type="file" accept="image/*" multiple hidden /></label>
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="docCamInput" type="file" accept="image/*" capture="environment" hidden /></label>
+                </div>
+              </div>
+              <div class="photo-strip" id="docPhotoStrip">
+                ${DB.normalizePhotos(doc).map((u, idx) => `<div class="photo-chip"><img src="${esc(u)}" data-doc-zoom="${esc(u)}" alt="Photo"/><button class="photo-rm" data-doc-rm-photo="${idx}" type="button">✕</button></div>`).join("")}
               </div>
             </div>` : ""}
 
@@ -1276,8 +1297,10 @@
         doc.taxEnabled = $("#docTaxToggle").checked;
         doc.gstRate = Number($("#docTaxRate").value || 0);
         if (!isEst) {
-          doc.paidAmount = Number($("#docPaid").value || 0);
-          doc.paymentMethod = $("#docPayMethod").value;
+          doc.cashPaid = Math.max(0, Number($("#docCashPaid").value || 0));
+          doc.upiPaid = Math.max(0, Number($("#docUpiPaid").value || 0));
+          doc.paidAmount = Math.round((doc.cashPaid + doc.upiPaid) * 100) / 100;
+          doc.paymentMethod = doc.cashPaid > 0 && doc.upiPaid > 0 ? "Split" : doc.upiPaid > 0 ? "UPI" : doc.cashPaid > 0 ? "Cash" : "Unpaid";
         }
         if (isBill && $("#docCommType")) {
           doc.commissionType = $("#docCommType").value;
@@ -1297,38 +1320,72 @@
           ${!isEst ? `<div class="totals-line due"><span>Balance Due</span><span>${fmtMoney(nt.balanceDue)}</span></div>` : ""}`;
       };
 
-      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxRate", "#docPaid"].forEach((sel) => {
+      const updateUpiQr = () => {
+        const wrap = $("#upiQrPreviewWrap");
+        if (!wrap || isEst) return;
+        const upiAmt = Number(doc.upiPaid || 0);
+        if (upiAmt <= 0) { wrap.innerHTML = ""; return; }
+        const st = DB.getState().settings || {};
+        if (!st.upiId) {
+          wrap.innerHTML = `<div class="badge unpaid" style="display:block;padding:7px;margin-bottom:8px">Set your UPI ID in Settings → Business Info to generate a live QR code.</div>`;
+          return;
+        }
+        const upiUrl = `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent(st.upiName || st.businessName || "POPY ELECTRICALS")}&am=${upiAmt.toFixed(2)}&cu=INR&tn=${encodeURIComponent(doc[noField] || "Bill")}`;
+        const qrImg = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=6&data=${encodeURIComponent(upiUrl)}`;
+        wrap.innerHTML = `<div class="upi-qr-box"><div style="font-weight:800;font-size:13px">Scan to Pay ${fmtMoney(upiAmt)} via UPI</div><img src="${qrImg}" alt="UPI QR"/><div style="font-size:11px;color:#475569">${esc(st.upiId)} · ${esc(doc[noField] || "")}</div></div>`;
+      };
+
+      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxRate", "#docCashPaid", "#docUpiPaid"].forEach((sel) => {
         const el = $(sel);
         if (el) {
-          el.addEventListener("input", refreshTotals);
-          el.addEventListener("change", refreshTotals);
+          el.addEventListener("input", () => { refreshTotals(); updateUpiQr(); });
+          el.addEventListener("change", () => { refreshTotals(); updateUpiQr(); });
         }
       });
+      updateUpiQr();
 
-      if ($("#markFullPaidBtn")) {
-        $("#markFullPaidBtn").addEventListener("click", () => {
-          syncFields();
-          const nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, 0);
-          doc.paidAmount = nt.total;
-          $("#docPaid").value = nt.total;
-          if ($("#docPayMethod").value === "Unpaid") $("#docPayMethod").value = "Cash";
-          refreshTotals();
-        });
-      }
+      const calcGrand = () => {
+        syncFields();
+        const nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, 0);
+        return isPur && !doc.items.length && doc.manualTotal > 0 ? Math.round(doc.manualTotal * 100) / 100 : nt.total;
+      };
+      if ($("#markCashPaidBtn")) $("#markCashPaidBtn").addEventListener("click", () => {
+        const tot = calcGrand(); $("#docCashPaid").value = tot; $("#docUpiPaid").value = 0; refreshTotals(); updateUpiQr();
+      });
+      if ($("#markUpiPaidBtn")) $("#markUpiPaidBtn").addEventListener("click", () => {
+        const tot = calcGrand(); $("#docCashPaid").value = 0; $("#docUpiPaid").value = tot; refreshTotals(); updateUpiQr();
+      });
+      if ($("#markUnpaidBtn")) $("#markUnpaidBtn").addEventListener("click", () => {
+        $("#docCashPaid").value = 0; $("#docUpiPaid").value = 0; refreshTotals(); updateUpiQr();
+      });
 
-      if ($("#docPhotoInput")) {
-        $("#docPhotoInput").addEventListener("change", async (e) => {
-          const file = e.target.files && e.target.files[0];
-          if (!file) return;
-          showToast("Compressing & uploading photo to Drive…");
-          const res = await DB.uploadPhoto(file, isPur ? "Purchase Bills" : "Sale Bills", `${doc[noField]}.jpg`);
+      const handleDocFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
+        if (!files.length) return;
+        doc.photoUrls = DB.normalizePhotos(doc);
+        for (const file of files) {
+          showToast(`Uploading ${file.name}…`);
+          const res = await DB.uploadPhoto(file, isPur ? "Purchase Bills" : "Sale Bills", `${doc[noField]}-${Date.now()}.jpg`);
           if (res.ok) {
-            doc.photoUrl = res.photoUrl;
-            showToast("Photo uploaded to Google Drive!");
-            renderBody();
+            doc.photoUrls.push(res.photoUrl);
+            doc.photoUrl = doc.photoUrls[0];
           } else showToast(res.error || "Photo upload failed");
-        });
-      }
+        }
+        renderBody();
+      };
+      if ($("#docPhotoInput")) $("#docPhotoInput").addEventListener("change", (e) => handleDocFiles(e.target.files));
+      if ($("#docCamInput")) $("#docCamInput").addEventListener("change", (e) => handleDocFiles(e.target.files));
+      document.querySelectorAll("[data-doc-rm-photo]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          doc.photoUrls = DB.normalizePhotos(doc);
+          doc.photoUrls.splice(Number(btn.dataset.docRmPhoto), 1);
+          doc.photoUrl = doc.photoUrls[0] || "";
+          renderBody();
+        })
+      );
+      document.querySelectorAll("[data-doc-zoom]").forEach((img) =>
+        img.addEventListener("click", () => openPhotoZoom(img.dataset.docZoom, doc[noField]))
+      );
 
       document.querySelectorAll("[data-line-idx]").forEach((card) => {
         const idx = Number(card.dataset.lineIdx);
@@ -1359,7 +1416,11 @@
       const showPartyDd = (q) => {
         const list = isPur ? DB.getState().suppliers : DB.getState().customers;
         const needle = String(q || "").trim().toLowerCase();
-        const matches = (list || []).filter((p) => !needle || String(p.name || "").toLowerCase().includes(needle) || String(p.phone || "").toLowerCase().includes(needle));
+        const matches = DB.sortSearchAlpha(
+          (list || []).filter((p) => !needle || String(p.name || "").toLowerCase().includes(needle) || String(p.phone || "").toLowerCase().includes(needle)),
+          needle,
+          (p) => p.name
+        );
         if (!matches.length) {
           partyDd.innerHTML = needle
             ? `<button class="picker-option" id="quickAddPartyOpt" type="button"><div><div class="picker-opt-name">+ Save "${esc(partyInp.value.trim())}" as New ${isPur ? "Supplier" : "Buyer"}</div></div></button>`
@@ -1418,7 +1479,11 @@
       const dd = $("#docItemDropdown");
       const showDd = (q) => {
         const s = String(q || "").trim().toLowerCase();
-        const matches = DB.getState().items.filter((i) => !s || String(i.name || "").toLowerCase().includes(s) || String(i.sku || "").toLowerCase().includes(s));
+        const matches = DB.sortSearchAlpha(
+          DB.getState().items.filter((i) => !s || String(i.name || "").toLowerCase().includes(s) || String(i.sku || "").toLowerCase().includes(s)),
+          s,
+          (i) => i.name
+        );
         dd.innerHTML = matches.length
           ? matches.slice(0, 12).map((it) => `
             <button class="picker-option" data-pick-item="${esc(it.id)}" type="button">
@@ -1484,9 +1549,11 @@
         if (isBill) stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(existingDoc || null, saved));
         if (isPur) stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(existingDoc || null, saved));
 
-        DB.upsertRecord(col, saved, `${existingDoc ? "Edited" : "Created"} ${saved[noField]} (${fmtMoney(saved.total)})`, stockUpdate);
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        DB.upsertRecord(col, saved, `${existingDoc ? "Edited" : "Created"} ${saved[noField]} (${fmtMoney(saved.total)} · Paid ${fmtMoney(saved.paidAmount)})`, stockUpdate);
         closeModal();
-        showToast(isBill ? "Bill saved & stock deducted!" : isPur ? "Purchase saved & stock added!" : "Estimate saved!");
+        render();
+        showToast(isBill ? "Bill, stock & payment saved!" : isPur ? "Purchase, stock & payment saved!" : "Estimate saved!");
       });
     };
 
@@ -1500,11 +1567,16 @@
       openModal(
         existing ? "Edit Item" : "Add Item",
         `
-          <div class="photo-bar">
-            ${it.photoUrl ? `<img src="${esc(it.photoUrl)}" class="photo-preview" alt="Item" />` : `<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--muted)">📷</div>`}
-            <div style="flex:1">
-              <div style="font-size:12px;font-weight:700">Item Photo (Google Drive)</div>
-              <label class="btn btn-secondary btn-sm" style="margin-top:4px;cursor:pointer">Upload Photo<input id="itPhotoInput" type="file" accept="image/*" capture="environment" hidden /></label>
+          <div class="photo-bar" style="flex-direction:column;align-items:stretch">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="font-size:12px;font-weight:700">Item Photos (Google Drive · Multiple allowed)</div>
+              <div style="display:flex;gap:6px">
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery / Files<input id="itPhotoInput" type="file" accept="image/*" multiple hidden /></label>
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="itCamInput" type="file" accept="image/*" capture="environment" hidden /></label>
+              </div>
+            </div>
+            <div class="photo-strip">
+              ${DB.normalizePhotos(it).map((u, idx) => `<div class="photo-chip"><img src="${esc(u)}" data-it-zoom="${esc(u)}" alt="Item"/><button class="photo-rm" data-it-rm-photo="${idx}" type="button">✕</button></div>`).join("")}
             </div>
           </div>
           <div class="field"><label>Item Name</label><input id="itName" class="input" value="${esc(it.name)}" /></div>
@@ -1525,17 +1597,33 @@
           <button id="saveItemBtn" class="btn btn-primary" style="width:100%" type="button">Save Item</button>
         `
       );
-      $("#itPhotoInput").addEventListener("change", async (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        showToast("Compressing & uploading photo…");
-        const res = await DB.uploadPhoto(file, "Items", `${it.sku || it.id}.jpg`);
-        if (res.ok) {
-          it.photoUrl = res.photoUrl;
-          showToast("Item photo saved!");
+      const handleItFiles = async (fileList) => {
+        const files = Array.from(fileList || []);
+        if (!files.length) return;
+        it.photoUrls = DB.normalizePhotos(it);
+        for (const file of files) {
+          showToast(`Uploading ${file.name}…`);
+          const res = await DB.uploadPhoto(file, "Items", `${it.sku || it.id}-${Date.now()}.jpg`);
+          if (res.ok) {
+            it.photoUrls.push(res.photoUrl);
+            it.photoUrl = it.photoUrls[0];
+          } else showToast(res.error || "Upload failed");
+        }
+        draw();
+      };
+      $("#itPhotoInput").addEventListener("change", (e) => handleItFiles(e.target.files));
+      $("#itCamInput").addEventListener("change", (e) => handleItFiles(e.target.files));
+      document.querySelectorAll("[data-it-rm-photo]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          it.photoUrls = DB.normalizePhotos(it);
+          it.photoUrls.splice(Number(btn.dataset.itRmPhoto), 1);
+          it.photoUrl = it.photoUrls[0] || "";
           draw();
-        } else showToast(res.error || "Upload failed");
-      });
+        })
+      );
+      document.querySelectorAll("[data-it-zoom]").forEach((img) =>
+        img.addEventListener("click", () => openPhotoZoom(img.dataset.itZoom, it.name))
+      );
       $("#saveItemBtn").addEventListener("click", () => {
         const name = $("#itName").value.trim();
         if (!name) return showToast("Item name required.");

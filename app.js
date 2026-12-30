@@ -626,6 +626,26 @@
             : `<div class="muted">No bills yet. Tap <b>+ Bill</b> to start.</div>`
         }
       </div>
+
+      <div class="card home-all-sections">
+        <div class="section-head" style="margin-bottom:8px">
+          <h2 style="font-size:15px">All Sections</h2>
+        </div>
+        <div class="hub-grid">
+          <button class="hub-tile" data-home-go="estimates" type="button"><span class="ico">📋</span><span>Estimates</span></button>
+          <button class="hub-tile" data-home-go="bills" type="button"><span class="ico">🧾</span><span>Bills</span></button>
+          <button class="hub-tile" data-home-go="items" type="button"><span class="ico">📦</span><span>Items</span></button>
+          <button class="hub-tile" data-home-go="purchases" type="button"><span class="ico">🚚</span><span>Purchases</span></button>
+          <button class="hub-tile" data-home-go="reports" type="button"><span class="ico">📈</span><span>Reports</span></button>
+          <button class="hub-tile" data-home-go="udhar" type="button"><span class="ico">👥</span><span>Buyers</span></button>
+          <button class="hub-tile" data-home-go="suppliers" type="button"><span class="ico">🏭</span><span>Suppliers</span></button>
+          <button class="hub-tile" data-home-go="reorder" type="button"><span class="ico">⚠️</span><span>Low Stock</span></button>
+          <button class="hub-tile" data-home-go="warranty" type="button"><span class="ico">🛡️</span><span>Warranty</span></button>
+          <button class="hub-tile" data-home-go="expenses" type="button"><span class="ico">💸</span><span>Expenses</span></button>
+          <button class="hub-tile" data-home-go="paylink" type="button"><span class="ico">🔗</span><span>Pay Link</span></button>
+          <button class="hub-tile" data-home-go="settings" type="button"><span class="ico">⚙️</span><span>Settings</span></button>
+        </div>
+      </div>
     `;
   }
 
@@ -2727,6 +2747,22 @@
   }
 
   function bindDynamicListClicks(state) {
+    document.querySelectorAll("[data-home-go]").forEach((b) => b.addEventListener("click", () => {
+      const go = b.dataset.homeGo;
+      if (go === "paylink") return openCustomPaymentLinkModal();
+      if (go === "settings") return openSettings("business");
+      if (go === "estimates") { activeTab = "sales"; salesSub = "estimates"; }
+      else if (go === "bills") { activeTab = "sales"; salesSub = "bills"; }
+      else if (go === "udhar") { activeTab = "sales"; salesSub = "udhar"; }
+      else if (go === "warranty") { activeTab = "sales"; salesSub = "warranty"; }
+      else if (go === "items") { activeTab = "stock"; stockSub = "items"; }
+      else if (go === "purchases") { activeTab = "stock"; stockSub = "purchases"; }
+      else if (go === "suppliers") { activeTab = "stock"; stockSub = "suppliers"; }
+      else if (go === "reorder") { activeTab = "stock"; stockSub = "reorder"; }
+      else if (go === "reports") { activeTab = "reports"; }
+      else if (go === "expenses") { activeTab = "expenses"; }
+      render();
+    }));
     document.querySelectorAll("[data-edit-exp]").forEach((b) => b.addEventListener("click", () => openExpenseEditor(state.expenses.find((x) => x.id === b.dataset.editExp))));
     document.querySelectorAll("[data-delete-exp]").forEach((b) => b.addEventListener("click", () => {
       const e = state.expenses.find((x) => x.id === b.dataset.deleteExp);

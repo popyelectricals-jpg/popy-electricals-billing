@@ -485,3 +485,89 @@ button.status-pill { cursor: pointer; }
   display: block;
   margin: 6px auto;
 }
+
+/* v10 Default White & Light Red Theme + Dark Toggle */
+:root {
+  --bg: #fbf6f6;
+  --surface: #ffffff;
+  --surface-2: #fef2f2;
+  --border: #f1d8d8;
+  --text: #1f2937;
+  --muted: #6b7280;
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+  --accent-soft: #ffe4e6;
+  --navy: #9f1239;
+  --navy-soft: #fce7f3;
+  --ok: #16a34a;
+  --ok-soft: #dcfce7;
+  --warn: #d97706;
+  --warn-soft: #fef3c7;
+  --danger: #dc2626;
+  --danger-soft: #fee2e2;
+}
+
+.app-header { background: rgba(255, 255, 255, 0.96); }
+.bottom-nav { background: rgba(255, 255, 255, 0.98); }
+.status-pill.ok { color: #166534; border-color: #86efac; }
+.status-pill.offline { color: #92400e; border-color: #fcd34d; }
+.badge.paid { color: #166534; }
+.badge.partial { color: #92400e; }
+.badge.unpaid, .badge.low, .badge.urgent { color: #991b1b; }
+.badge.info { color: #9d174d; }
+.install-btn { color: #be123c; border-color: #fda4af; }
+.kpi-card.income .kpi-value { color: #15803d; }
+.kpi-card.expense .kpi-value { color: #dc2626; }
+.kpi-card.due .kpi-value { color: #b45309; }
+.kpi-card.accent .kpi-value { color: #e11d48; }
+.picker-opt-price { color: #e11d48; }
+.btn-danger { color: #b91c1c; }
+.btn-ok { color: #166534; }
+.totals-line.due { color: #b45309; }
+.err-text { color: #b91c1c; }
+
+[data-theme="dark"] {
+  --bg: #0b0d11;
+  --surface: #131720;
+  --surface-2: #1b2130;
+  --border: #262e40;
+  --text: #f3f6fb;
+  --muted: #9aa6be;
+  --accent: #f2650d;
+  --accent-hover: #ff7924;
+  --accent-soft: rgba(242, 101, 13, 0.16);
+  --navy: #0c3b6e;
+  --navy-soft: rgba(12, 59, 110, 0.35);
+  --ok: #22c55e;
+  --ok-soft: rgba(34, 197, 94, 0.16);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.16);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.16);
+}
+[data-theme="dark"] .app-header { background: rgba(11, 13, 17, 0.94); }
+[data-theme="dark"] .bottom-nav { background: rgba(11, 13, 17, 0.96); }
+[data-theme="dark"] .status-pill.ok { color: #86efac; }
+[data-theme="dark"] .status-pill.offline { color: #fcd34d; }
+[data-theme="dark"] .badge.paid { color: #86efac; }
+[data-theme="dark"] .badge.partial { color: #fcd34d; }
+[data-theme="dark"] .badge.unpaid, [data-theme="dark"] .badge.low, [data-theme="dark"] .badge.urgent { color: #fca5a5; }
+[data-theme="dark"] .badge.info { color: #93c5fd; }
+[data-theme="dark"] .install-btn { color: #ffb382; }
+[data-theme="dark"] .kpi-card.income .kpi-value { color: #4ade80; }
+[data-theme="dark"] .kpi-card.expense .kpi-value { color: #fb7185; }
+[data-theme="dark"] .kpi-card.due .kpi-value { color: #fbbf24; }
+[data-theme="dark"] .kpi-card.accent .kpi-value { color: #ff9c5c; }
+[data-theme="dark"] .picker-opt-price { color: #ff9c5c; }
+[data-theme="dark"] .btn-danger { color: #fca5a5; }
+[data-theme="dark"] .btn-ok { color: #86efac; }
+[data-theme="dark"] .totals-line.due { color: #fbbf24; }
+[data-theme="dark"] .err-text { color: #fca5a5; }
+
+/* v10 Desktop: keep existing 212px sidebar width, bigger text, hide Home All-Sections grid */
+@media (min-width: 900px) {
+  .home-all-sections { display: none !important; }
+  .nav-btn { font-size: 15.5px !important; min-height: 43px !important; }
+  .nav-btn .ico { font-size: 19px !important; }
+  .nav-btn.active { color: var(--accent) !important; font-weight: 800; }
+}

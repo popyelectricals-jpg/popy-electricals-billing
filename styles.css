@@ -433,3 +433,55 @@ button.status-pill { cursor: pointer; }
   .bottom-nav { overflow-y: auto; gap: 3px; }
   .nav-btn { min-height: 40px; flex-shrink: 0; }
 }
+
+/* v9 Multi-Photo Strip & Live UPI QR Box */
+.photo-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.photo-chip {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.photo-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  cursor: pointer;
+}
+.photo-chip .photo-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.upi-qr-box {
+  background: #fff;
+  color: #0f172a;
+  border-radius: 12px;
+  padding: 12px;
+  text-align: center;
+  margin: 8px 0 12px;
+  border: 2px solid var(--accent);
+}
+.upi-qr-box img {
+  width: 190px;
+  height: 190px;
+  display: block;
+  margin: 6px auto;
+}

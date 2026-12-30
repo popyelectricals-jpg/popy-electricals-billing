@@ -323,6 +323,7 @@
           </div>
           <div id="fbLoginErr" class="err-text"></div>
           <button id="gateFbLoginBtn" class="btn btn-primary" style="width:100%;margin-bottom:8px" type="button">Sign In to Cloud</button>
+          <button id="gateForgotBtn" class="btn btn-secondary btn-sm" style="width:100%;margin-bottom:8px" type="button">Forgot / Reset Password?</button>
           <button id="gateOfflineBtn" class="btn btn-secondary btn-sm" style="width:100%" type="button">Work Offline (Local Only)</button>
         </div>
       `;
@@ -347,6 +348,12 @@
             $("#gateFbLoginBtn").textContent = "Sign In to Cloud";
           }
         }
+      });
+      $("#gateForgotBtn").addEventListener("click", async () => {
+        const email = $("#gateEmail").value.trim();
+        if (!email) return showToast("Type your email above first.");
+        const res = await DB.sendPasswordReset(email);
+        showToast(res.ok ? `Password reset email sent to ${email}!` : res.error);
       });
       $("#gateOfflineBtn").addEventListener("click", () => {
         offlineBypass = true;
@@ -711,8 +718,17 @@
     }
 
     if (salesSub === "estimates") {
+      const ests = state.estimates || [];
+      const pendingEst = ests.filter((e) => !e.convertedBillId);
+      const convertedCount = ests.length - pendingEst.length;
+      const pendingVal = pendingEst.reduce((s, e) => s + Number(e.total || 0), 0);
       return `${subNav}
         <div class="section-head"><h2>Estimates</h2><button class="btn btn-primary btn-sm" id="newEstBtn" type="button">+ New Estimate</button></div>
+        <div class="summary-row" style="margin-bottom:10px">
+          <div class="mini-stat"><div class="lbl">Total Quotes</div><div class="val">${ests.length}</div></div>
+          <div class="mini-stat"><div class="lbl">Pending Value</div><div class="val" style="color:var(--accent)">${fmtMoney(pendingVal)}</div></div>
+          <div class="mini-stat"><div class="lbl">Converted</div><div class="val" style="color:#16a34a">${convertedCount}</div></div>
+        </div>
         <div class="search-bar"><input id="estSearchInput" class="input" placeholder="Search estimate #, name, phone…" value="${esc(estSearch)}" /></div>
         <div id="estListWrap">${renderEstListHtml(state)}</div>`;
     }
@@ -879,7 +895,7 @@
           <div>
             <div class="rec-title">${esc(e.estimateNo)} · ${esc(e.customerName || "Customer")}</div>
             <div class="rec-meta">${esc(e.date || "")} ${e.customerPhone ? "· " + esc(e.customerPhone) : ""}</div>
-            ${e.convertedBillId ? `<span class="badge paid">Converted</span>` : `<span class="badge info">Estimate</span>`}
+            ${e.convertedBillId ? `<span class="badge paid">Converted</span>` : `<span class="badge info">Estimate</span>`}${e.hidePrices ? `<span class="badge dup">Prices Hidden</span>` : ""}
           </div>
           <div class="rec-amount"><div class="total">${fmtMoney(e.total)}</div></div>
         </div>
@@ -1363,6 +1379,7 @@
             </div>` : ""}
 
           <div class="field"><label>Note / Regards</label><textarea id="docNote" class="textarea">${esc(doc.note || "")}</textarea></div>
+          ${isPur ? `<div class="switch-row"><div><div style="font-weight:700;font-size:13px">Sync item details to Items catalog</div><div class="muted">Updates name, price/cost & warranty in Items list</div></div><input id="docSyncItems" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" checked/></div>` : ""}
           <button id="saveDocBtn" class="btn btn-primary" style="width:100%" type="button">Save ${isBill ? "Bill (Deduct Stock)" : isPur ? "Purchase (Add Stock)" : "Estimate"}</button>
         `
       );
@@ -1635,7 +1652,55 @@
 
         let stockUpdate = null;
         if (isBill) stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(existingDoc || null, saved));
-        if (isPur) stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(existingDoc || null, saved));
+        if (isPur) {
+          stockUpdate = DB.applyStockDeltas(DB.getState().items, DB.computePurchaseStockDeltas(existingDoc || null, saved));
+          const syncBack = $("#docSyncItems") ? $("#docSyncItems").checked : false;
+          if (syncBack && saved.items.length) {
+            const nextItems = stockUpdate.items.slice();
+            const changed = stockUpdate.changedItems.slice();
+            const stamp = new Date().toISOString();
+            saved.items.forEach((line) => {
+              if (!line || !line.name) return;
+              if (line.itemId) {
+                const idx = nextItems.findIndex((x) => x.id === line.itemId);
+                if (idx >= 0) {
+                  const prev = nextItems[idx];
+                  const upd = {
+                    ...prev,
+                    name: line.name,
+                    unit: line.unit || prev.unit || "pcs",
+                    mrp: Number(line.mrp || prev.mrp || 0),
+                    price: Number(line.price || prev.price || 0),
+                    warranty: line.warranty !== undefined ? line.warranty : prev.warranty || "",
+                    updatedAt: stamp,
+                  };
+                  nextItems[idx] = upd;
+                  const cIdx = changed.findIndex((c) => c.id === upd.id);
+                  if (cIdx >= 0) changed[cIdx] = upd;
+                  else changed.push(upd);
+                }
+              } else {
+                const newItem = {
+                  id: genId("item"),
+                  name: line.name,
+                  sku: "",
+                  category: "General",
+                  unit: line.unit || "pcs",
+                  mrp: Number(line.mrp || line.price || 0),
+                  price: Number(line.price || 0),
+                  stock: Number(line.qty || 0),
+                  lowStock: Number((DB.getState().settings && DB.getState().settings.defaultLowStock) || 5),
+                  warranty: line.warranty || "",
+                  updatedAt: stamp,
+                };
+                line.itemId = newItem.id;
+                nextItems.unshift(newItem);
+                changed.push(newItem);
+              }
+            });
+            stockUpdate = { items: nextItems, changedItems: changed };
+          }
+        }
 
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
         DB.upsertRecord(col, saved, `${existingDoc ? "Edited" : "Created"} ${saved[noField]} (${fmtMoney(saved.total)} · Paid ${fmtMoney(saved.paidAmount)})`, stockUpdate);
@@ -2384,7 +2449,11 @@
           if (!wrap) return;
           try {
             const users = await DB.listAllowedUsers();
-            wrap.innerHTML = users.length ? users.map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)"><div><div style="font-weight:700;font-size:13px">${esc(u.name || u.email)}</div><div class="muted">${esc(u.email)} · ${u.active ? "Active" : "Blocked"}</div></div><button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button></div>`).join("") : "No staff added yet.";
+            wrap.innerHTML = users.length ? users.map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);gap:6px"><div><div style="font-weight:700;font-size:13px">${esc(u.name || u.email)}</div><div class="muted">${esc(u.email)} · ${u.active ? "Active" : "Blocked"}</div></div><div style="display:flex;gap:5px"><button class="btn btn-secondary btn-sm" data-reset-staff="${esc(u.email)}" type="button">Reset Pass</button><button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button></div></div>`).join("") : "No staff added yet.";
+            wrap.querySelectorAll("[data-reset-staff]").forEach((btn) => btn.addEventListener("click", async () => {
+              const r = await DB.sendPasswordReset(btn.dataset.resetStaff);
+              showToast(r.ok ? `Reset email sent to ${btn.dataset.resetStaff}!` : r.error);
+            }));
             wrap.querySelectorAll("[data-toggle-staff]").forEach((btn) => btn.addEventListener("click", async () => {
               const r = await DB.setStaffActive(btn.dataset.toggleStaff, btn.dataset.nextActive === "1");
               showToast(r.ok ? "Access updated!" : r.error); loadStaff();
@@ -2393,8 +2462,10 @@
         };
         loadStaff();
         $("#addStaffBtn").addEventListener("click", async () => {
-          const r = await DB.addStaffUser($("#newStaffEmail").value.trim(), $("#newStaffPass").value, $("#newStaffName").value.trim());
-          showToast(r.ok ? "Staff added!" : r.error);
+          const em = $("#newStaffEmail").value.trim();
+          const r = await DB.addStaffUser(em, $("#newStaffPass").value, $("#newStaffName").value.trim());
+          if (r.ok && r.existingUser) showToast(`Enabled ${em}. Old password kept — tap Reset Pass to change it.`);
+          else showToast(r.ok ? "Staff added!" : r.error);
           if (r.ok) { $("#newStaffName").value = ""; $("#newStaffEmail").value = ""; $("#newStaffPass").value = ""; loadStaff(); }
         });
       }

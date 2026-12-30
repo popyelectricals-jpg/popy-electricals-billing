@@ -847,16 +847,37 @@
       </div>`;
 
     if (stockSub === "purchases") {
+      const actP = state.purchases.filter((p) => p.status !== "Cancelled");
+      const pTot = actP.reduce((s, p) => s + Number(p.total || 0), 0);
+      const pPaid = actP.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
+      const pDue = actP.reduce((s, p) => s + Number(p.balanceDue || 0), 0);
       return `${subNav}
-        <div class="section-head"><h2>Purchase Bills (Stock-IN)</h2><button class="btn btn-primary btn-sm" id="newPurchaseBtn" type="button">+ Purchase</button></div>
+        <div class="section-head"><h2>Purchase Bills (Stock-IN)</h2><button class="btn btn-primary btn-sm" id="newPurchaseBtn" type="button">+ Purchase Bill</button></div>
+        <div class="summary-row" style="margin-bottom:10px">
+          <div class="mini-stat"><div class="lbl">Purchased</div><div class="val">${fmtMoney(pTot)}</div></div>
+          <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:#4ade80">${fmtMoney(pPaid)}</div></div>
+          <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:#fbbf24">${fmtMoney(pDue)}</div></div>
+        </div>
         <div class="search-bar"><input id="purSearchInput" class="input" placeholder="Search purchase #, supplier…" value="${esc(purSearch)}" /></div>
         <div id="purListWrap">${renderPurchasesListHtml(state)}</div>`;
     }
 
     if (stockSub === "suppliers") {
+      const actP = state.purchases.filter((p) => p.status !== "Cancelled");
+      const pTot = actP.reduce((s, p) => s + Number(p.total || 0), 0);
+      const pPaid = actP.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
       const ledger = groupLedger(state.purchases, "supplierName", "supplierPhone");
+      const pDue = ledger.reduce((s, g) => s + g.due, 0);
       return `${subNav}
-        <div class="section-head"><h2>Supplier Ledger</h2><span class="badge unpaid">Payable: ${fmtMoney(ledger.reduce((s, g) => s + g.due, 0))}</span></div>
+        <div class="section-head">
+          <h2>Supplier Ledger</h2>
+          <button class="btn btn-primary btn-sm" id="newPurchaseBtn" type="button">+ Purchase Bill</button>
+        </div>
+        <div class="summary-row" style="margin-bottom:10px">
+          <div class="mini-stat"><div class="lbl">Total Bills</div><div class="val">${fmtMoney(pTot)}</div></div>
+          <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:#4ade80">${fmtMoney(pPaid)}</div></div>
+          <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:#fbbf24">${fmtMoney(pDue)}</div></div>
+        </div>
         <div class="search-bar"><input id="supSearchInput" class="input" placeholder="Search supplier name or phone…" value="${esc(supSearch)}" /></div>
         <div id="supListWrap">${renderLedgerListHtml(ledger, supSearch, "supplier")}</div>`;
     }
@@ -1059,6 +1080,8 @@
           paidAmount: 0,
           paymentMethod: "Unpaid",
           status: "Active",
+          hidePrices: false,
+          manualTotal: 0,
           photoUrl: "",
           note: isPur ? "" : s.defaultNote || "",
         };
@@ -1076,7 +1099,12 @@
             <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"}</label><input id="docPartyName" class="input" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
             <div class="field"><label>Phone</label><input id="docPartyPhone" class="input" type="tel" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
           </div>
-          ${isPur ? `<div class="field"><label>Supplier Invoice #</label><input id="docSupBillNo" class="input" value="${esc(doc.supplierBillNo || "")}" /></div>` : ""}
+          ${isPur ? `<div class="field"><label>Supplier Invoice #</label><input id="docSupBillNo" class="input" value="${esc(doc.supplierBillNo || "")}" /></div>
+            <div class="field"><label>Quick Bill Total (₹) — optional if you only attach bill photo</label><input id="docManualTotal" class="input" type="number" step="any" placeholder="Leave 0 when adding items below" value="${doc.manualTotal || ""}" /></div>` : ""}
+          ${isEst ? `<div class="switch-row">
+            <div><div style="font-weight:700;font-size:13px">Hide Unit Prices (Anti-Competitor)</div><div class="muted">Show only Item Name, Qty & Grand Total</div></div>
+            <input id="docHidePrices" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${doc.hidePrices ? "checked" : ""}/>
+          </div>` : ""}
 
           <div class="picker-wrap">
             <label style="font-size:12px;font-weight:600;color:var(--muted);display:block;margin-bottom:4px">Search & Select Item</label>
@@ -1146,10 +1174,12 @@
           doc.supplierName = $("#docPartyName").value.trim();
           doc.supplierPhone = $("#docPartyPhone").value.trim();
           if ($("#docSupBillNo")) doc.supplierBillNo = $("#docSupBillNo").value.trim();
+          if ($("#docManualTotal")) doc.manualTotal = Number($("#docManualTotal").value || 0);
         } else {
           doc.customerName = $("#docPartyName").value.trim();
           doc.customerPhone = $("#docPartyPhone").value.trim();
         }
+        if (isEst && $("#docHidePrices")) doc.hidePrices = $("#docHidePrices").checked;
         doc.discountType = $("#docDiscType").value;
         doc.discountValue = Number($("#docDiscVal").value || 0);
         doc.taxEnabled = $("#docTaxToggle").checked;
@@ -1263,12 +1293,19 @@
 
       $("#saveDocBtn").addEventListener("click", () => {
         syncFields();
-        if (!doc.items.length) return showToast("Add at least one item.");
+        if (!doc.items.length && !(isPur && doc.manualTotal > 0)) {
+          return showToast(isPur ? "Add an item OR enter Quick Bill Total." : "Add at least one item.");
+        }
         doc.items = doc.items.map((l) => ({
           ...l,
           warrantyUntil: l.warranty ? DB.computeWarrantyUntil(doc.date, l.warranty) : "",
         }));
-        const nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        if (isPur && !doc.items.length && doc.manualTotal > 0) {
+          const total = Math.round(doc.manualTotal * 100) / 100;
+          const paid = Math.max(0, Number(doc.paidAmount || 0));
+          nt = { ...nt, subtotal: total, total, paidAmount: paid, balanceDue: Math.max(0, Math.round((total - paid) * 100) / 100) };
+        }
         const saved = { ...doc, ...nt, paidAmount: isEst ? 0 : nt.paidAmount, balanceDue: isEst ? 0 : nt.balanceDue };
 
         let stockUpdate = null;
@@ -1417,126 +1454,250 @@
     });
   }
 
-  // ---------- Long Vertical Compact Receipt PNG (WhatsApp Share) ----------
+  // ---------- 3x HD Retina Compact Vertical Receipt PNG (WhatsApp Ready) ----------
   function openCompactReceiptModal(doc, isEstimate) {
     const s = DB.getState().settings || {};
     const docNo = isEstimate ? doc.estimateNo : doc.billNo;
-    const width = 420;
-    const lineH = 22;
-    const items = doc.items || [];
-    const height = 270 + items.length * 42 + (doc.taxEnabled ? 48 : 0) + (doc.note ? 50 : 0);
+    let hidePrices = Boolean(isEstimate && doc.hidePrices);
 
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
+    const loadLogo = () => new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = "logo.png";
+    });
 
-    ctx.fillStyle = "#08305a";
-    ctx.fillRect(0, 0, width, 74);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 20px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(s.businessName || "POPY ELECTRICALS", width / 2, 34);
-    ctx.font = "12px sans-serif";
-    ctx.fillStyle = "#e2e8f0";
-    ctx.fillText(s.address || "", width / 2, 54);
+    const renderReceipt = async () => {
+      const logoImg = await loadLogo();
+      const scale = 3; // 3x HD Retina = 1260px wide crisp PNG!
+      const width = 420;
+      const items = doc.items || [];
+      const savings = hidePrices ? 0 : items.reduce((sum, l) => {
+        const diff = Number(l.mrp || 0) - Number(l.price || 0);
+        return sum + (diff > 0 ? diff * Number(l.qty || 0) : 0);
+      }, 0);
 
-    let y = 98;
-    ctx.textAlign = "left";
-    ctx.fillStyle = "#111";
-    ctx.font = "bold 14px sans-serif";
-    ctx.fillText(`${isEstimate ? "ESTIMATE" : "BILL"}: ${docNo}`, 18, y);
-    ctx.textAlign = "right";
-    ctx.fillText(doc.date || "", width - 18, y);
-    y += 22;
-    ctx.textAlign = "left";
-    ctx.font = "13px sans-serif";
-    ctx.fillText(`Customer: ${doc.customerName || "Walk-in"}`, 18, y);
-    y += 14;
-    ctx.strokeStyle = "#cbd5e1";
-    ctx.beginPath(); ctx.moveTo(18, y); ctx.lineTo(width - 18, y); ctx.stroke();
-    y += 22;
+      let height = 250 + items.length * 46;
+      if (doc.discountAmount > 0 && !hidePrices) height += 22;
+      if (doc.taxEnabled && !hidePrices) height += 42;
+      if (savings > 0) height += 28;
+      if (!isEstimate) height += 46;
+      height += 86; // amount in words + footer
+      if (doc.note) height += 46;
 
-    items.forEach((l) => {
-      ctx.font = "bold 13px sans-serif";
-      ctx.fillStyle = "#111";
-      ctx.fillText(String(l.name || "").slice(0, 28), 18, y);
+      const canvas = document.createElement("canvas");
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(scale, scale);
+
+      // Clean white background
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+
+      // Navy Header Band + Orange Accent Strip
+      ctx.fillStyle = "#08305a";
+      ctx.fillRect(0, 0, width, 96);
+      ctx.fillStyle = "#f2650d";
+      ctx.fillRect(0, 96, width, 5);
+
+      if (logoImg) {
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.roundRect(16, 16, 62, 62, 10);
+        ctx.fill();
+        ctx.drawImage(logoImg, 20, 20, 54, 54);
+      }
+
+      const textX = logoImg ? 90 : 18;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 18px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillText(s.businessName || "POPY ELECTRICALS", textX, 38);
+      ctx.font = "500 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#dbeafe";
+      ctx.fillText(String(s.address || "").slice(0, 46), textX, 56);
+      ctx.fillText("Ph: " + (s.phones || []).join(" / "), textX, 72);
+      if (s.gstin) {
+        ctx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = "#fed7aa";
+        ctx.fillText("GSTIN: " + s.gstin, textX, 86);
+      }
+
+      // Doc Meta Strip
+      let y = 122;
+      ctx.fillStyle = "#f1f5f9";
+      ctx.fillRect(0, 101, width, 52);
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#08305a";
+      ctx.font = "800 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillText(`${isEstimate ? "ESTIMATE" : doc.taxEnabled ? "TAX INVOICE" : "CASH BILL"}: ${docNo}`, 16, y);
       ctx.textAlign = "right";
-      ctx.fillText(fmtMoney(l.qty * l.price), width - 18, y);
-      y += 17;
+      ctx.fillStyle = "#334155";
+      ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillText(doc.date || "", width - 16, y);
+
+      y += 19;
       ctx.textAlign = "left";
-      ctx.font = "11px sans-serif";
-      ctx.fillStyle = "#64748b";
-      ctx.fillText(`${l.qty} ${l.unit || "pcs"} × ${fmtMoney(l.price)}${l.warranty ? ` · War: ${l.warranty}` : ""}`, 18, y);
-      y += 23;
-    });
+      ctx.fillStyle = "#334155";
+      ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillText(`To: ${doc.customerName || "Walk-in"}${doc.customerPhone ? " (" + doc.customerPhone + ")" : ""}`, 16, y);
 
-    ctx.strokeStyle = "#cbd5e1";
-    ctx.beginPath(); ctx.moveTo(18, y - 6); ctx.lineTo(width - 18, y - 6); ctx.stroke();
-    y += 12;
-    if (Number(doc.discountAmount || 0) > 0) {
-      ctx.font = "12px sans-serif"; ctx.fillStyle = "#475569"; ctx.textAlign = "left";
-      ctx.fillText("Discount", 18, y);
-      ctx.textAlign = "right"; ctx.fillText("-" + fmtMoney(doc.discountAmount), width - 18, y); y += 17;
-    }
-    if (doc.taxEnabled) {
-      ctx.font = "12px sans-serif"; ctx.fillStyle = "#475569"; ctx.textAlign = "left";
-      ctx.fillText(`CGST (${doc.gstRate / 2}%)`, 18, y);
-      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.cgst), width - 18, y); y += 16;
+      // Table Header
+      y += 22;
+      ctx.fillStyle = "#08305a";
+      ctx.fillRect(14, y - 14, width - 28, 24);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText(`SGST (${doc.gstRate / 2}%)`, 18, y);
-      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.sgst), width - 18, y); y += 18;
-    }
-    ctx.strokeStyle = "#08305a";
-    ctx.beginPath(); ctx.moveTo(18, y - 6); ctx.lineTo(width - 18, y - 6); ctx.stroke();
-    y += 14;
-    ctx.font = "bold 17px sans-serif";
-    ctx.fillStyle = "#08305a";
-    ctx.fillText("TOTAL", 18, y);
-    ctx.textAlign = "right";
-    ctx.fillText(fmtMoney(doc.total), width - 18, y);
-    y += lineH;
+      ctx.fillText("ITEM DESCRIPTION", 22, y + 2);
+      ctx.textAlign = "right";
+      ctx.fillText(hidePrices ? "QTY" : "AMOUNT", width - 22, y + 2);
+      y += 16;
 
-    if (!isEstimate) {
-      ctx.font = "13px sans-serif"; ctx.fillStyle = "#111"; ctx.textAlign = "left";
-      ctx.fillText(`Paid (${doc.paymentMethod || "Cash"})`, 18, y);
-      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.paidAmount), width - 18, y); y += 19;
-      ctx.font = "bold 13px sans-serif"; ctx.fillStyle = "#d97706"; ctx.textAlign = "left";
-      ctx.fillText("Balance Due", 18, y);
-      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.balanceDue), width - 18, y); y += 24;
-    }
-
-    if (doc.note) {
-      ctx.textAlign = "center"; ctx.fillStyle = "#475569"; ctx.font = "italic 11px sans-serif";
-      ctx.fillText(String(doc.note).slice(0, 54), width / 2, y + 6);
-    }
-
-    const dataUrl = canvas.toDataURL("image/png");
-    openModal(
-      `Compact Receipt — ${docNo}`,
-      `<img src="${dataUrl}" alt="Receipt" style="width:100%;max-width:340px;display:block;margin:0 auto 12px;border-radius:10px;border:1px solid var(--border)"/>
-       <div class="row-2">
-         <button id="dlReceiptBtn" class="btn btn-secondary" type="button">Download PNG</button>
-         <button id="shareReceiptBtn" class="btn btn-ok" type="button">Share to WhatsApp</button>
-       </div>`
-    );
-    $("#dlReceiptBtn").addEventListener("click", () => {
-      const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-receipt.png`; a.click();
-    });
-    $("#shareReceiptBtn").addEventListener("click", async () => {
-      try {
-        const blob = await (await fetch(dataUrl)).blob();
-        const file = new File([blob], `${docNo}-receipt.png`, { type: "image/png" });
-        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-          await navigator.share({ files: [file], title: docNo });
-        } else {
-          showToast("Downloaded PNG — attach it in WhatsApp.");
-          const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-receipt.png`; a.click();
+      // Item Rows (Zebra-striped)
+      items.forEach((l, idx) => {
+        if (idx % 2 === 1) {
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillRect(14, y - 6, width - 28, 42);
         }
-      } catch (e) {}
-    });
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "700 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillText(`${idx + 1}. ${String(l.name || "").slice(0, 32)}`, 22, y + 10);
+
+        ctx.textAlign = "right";
+        if (hidePrices) {
+          ctx.font = "700 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+          ctx.fillStyle = "#08305a";
+          ctx.fillText(`${l.qty} ${l.unit || "pcs"}`, width - 22, y + 10);
+        } else {
+          ctx.font = "800 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+          ctx.fillStyle = "#0f172a";
+          ctx.fillText(fmtMoney(l.qty * l.price), width - 22, y + 10);
+          ctx.textAlign = "left";
+          ctx.font = "500 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+          ctx.fillStyle = "#64748b";
+          const mrpTxt = Number(l.mrp || 0) > Number(l.price || 0) ? ` (MRP ${fmtMoney(l.mrp)})` : "";
+          const warTxt = l.warranty ? ` · War: ${l.warranty}` : "";
+          ctx.fillText(`   ${l.qty} ${l.unit || "pcs"} × ${fmtMoney(l.price)}${mrpTxt}${warTxt}`, 22, y + 26);
+        }
+        y += 42;
+      });
+
+      // Divider & Totals
+      y += 4;
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(14, y); ctx.lineTo(width - 14, y); ctx.stroke();
+      y += 18;
+
+      if (!hidePrices && Number(doc.discountAmount || 0) > 0) {
+        ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = "#475569"; ctx.textAlign = "left"; ctx.fillText("Discount", 20, y);
+        ctx.textAlign = "right"; ctx.fillText("-" + fmtMoney(doc.discountAmount), width - 20, y);
+        y += 18;
+      }
+      if (!hidePrices && doc.taxEnabled) {
+        ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = "#475569";
+        ctx.textAlign = "left"; ctx.fillText(`CGST (${doc.gstRate / 2}%)`, 20, y);
+        ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.cgst), width - 20, y); y += 17;
+        ctx.textAlign = "left"; ctx.fillText(`SGST (${doc.gstRate / 2}%)`, 20, y);
+        ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.sgst), width - 20, y); y += 19;
+      }
+
+      // Grand Total Box
+      ctx.fillStyle = "#08305a";
+      ctx.beginPath(); ctx.roundRect(14, y - 6, width - 28, 36, 8); ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "800 16px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.textAlign = "left"; ctx.fillText("GRAND TOTAL", 24, y + 18);
+      ctx.fillStyle = "#ffedd5";
+      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.total), width - 24, y + 18);
+      y += 42;
+
+      // Savings Badge
+      if (savings > 0) {
+        ctx.fillStyle = "#dcfce7";
+        ctx.beginPath(); ctx.roundRect(14, y - 4, width - 28, 22, 5); ctx.fill();
+        ctx.fillStyle = "#166534";
+        ctx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(`🎉 You Saved ${fmtMoney(savings)} on MRP!`, width / 2, y + 11);
+        y += 28;
+      }
+
+      if (!isEstimate) {
+        ctx.font = "600 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = "#0f172a"; ctx.textAlign = "left";
+        ctx.fillText(`Paid (${doc.paymentMethod || "Unpaid"})`, 20, y + 6);
+        ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.paidAmount), width - 20, y + 6); y += 19;
+        ctx.font = "800 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = Number(doc.balanceDue || 0) > 0 ? "#c2410c" : "#15803d";
+        ctx.textAlign = "left"; ctx.fillText("Balance Due", 20, y + 6);
+        ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.balanceDue), width - 20, y + 6); y += 22;
+      }
+
+      // Amount in Words
+      ctx.font = "italic 600 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#475569"; ctx.textAlign = "left";
+      ctx.fillText(DB.numberToIndianWords(doc.total).slice(0, 62), 20, y + 8);
+      y += 22;
+
+      if (doc.note) {
+        ctx.font = "500 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.fillStyle = "#334155"; ctx.textAlign = "center";
+        ctx.fillText(String(doc.note).slice(0, 58), width / 2, y + 10);
+        y += 24;
+      }
+
+      // Bottom Orange Footer Line
+      ctx.fillStyle = "#f2650d";
+      ctx.fillRect(0, height - 28, width, 28);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "700 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Thank you for choosing " + (s.businessName || "POPY ELECTRICALS") + " ⚡", width / 2, height - 10);
+
+      const dataUrl = canvas.toDataURL("image/png");
+      openModal(
+        `HD Receipt — ${docNo}`,
+        `${isEstimate ? `<div class="switch-row" style="margin-bottom:10px">
+            <div><div style="font-weight:700;font-size:13px">Hide Unit Prices</div><div class="muted">Name, Qty & Grand Total only</div></div>
+            <input id="recHideToggle" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${hidePrices ? "checked" : ""}/>
+          </div>` : ""}
+         <img src="${dataUrl}" alt="HD Receipt" style="width:100%;max-width:360px;display:block;margin:0 auto 12px;border-radius:10px;border:1px solid var(--border)"/>
+         <div class="row-2">
+           <button id="dlReceiptBtn" class="btn btn-secondary" type="button">Download HD PNG</button>
+           <button id="shareReceiptBtn" class="btn btn-ok" type="button">Share to WhatsApp</button>
+         </div>`
+      );
+      if ($("#recHideToggle")) {
+        $("#recHideToggle").addEventListener("change", (e) => {
+          hidePrices = e.target.checked;
+          renderReceipt();
+        });
+      }
+      $("#dlReceiptBtn").addEventListener("click", () => {
+        const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-HD.png`; a.click();
+      });
+      $("#shareReceiptBtn").addEventListener("click", async () => {
+        try {
+          const blob = await (await fetch(dataUrl)).blob();
+          const file = new File([blob], `${docNo}-HD.png`, { type: "image/png" });
+          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: docNo });
+          } else {
+            showToast("Downloaded HD PNG — attach it in WhatsApp.");
+            const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-HD.png`; a.click();
+          }
+        } catch (e) {}
+      });
+    };
+
+    renderReceipt();
   }
 
   // ---------- WhatsApp Composer ----------
@@ -1557,7 +1718,12 @@
       if (kind === "receipt") {
         return `*PAYMENT RECEIPT — ${s.businessName}*\nBill: *${docNo}*\nPaid: *${fmtMoney(doc.paidAmount)}* (${doc.paymentMethod})\nBalance Due: *${fmtMoney(doc.balanceDue)}*\n${doc.note || ""}`;
       }
-      return `*${isEstimate ? "ESTIMATE" : "INVOICE"} — ${s.businessName}*\n#${docNo} · ${doc.date}\nCustomer: ${doc.customerName || "Walk-in"}\n${(doc.items || []).map((l) => `• ${l.name} x${l.qty} @${fmtMoney(l.price)}${l.warranty ? ` [${l.warranty}]` : ""}`).join("\n")}\n*Total: ${fmtMoney(doc.total)}*${!isEstimate ? `\nPaid: ${fmtMoney(doc.paidAmount)}\nBalance: *${fmtMoney(doc.balanceDue)}*` : ""}\n${doc.note || s.defaultNote || ""}\nPh: ${phonesLine}`;
+      const lines = (doc.items || []).map((l) =>
+        isEstimate && doc.hidePrices
+          ? `• ${l.name} — Qty: ${l.qty} ${l.unit || "pcs"}`
+          : `• ${l.name} x${l.qty} @${fmtMoney(l.price)}${l.warranty ? ` [${l.warranty}]` : ""}`
+      ).join("\n");
+      return `*${isEstimate ? "ESTIMATE" : "INVOICE"} — ${s.businessName}*\n#${docNo} · ${doc.date}\nCustomer: ${doc.customerName || "Walk-in"}\n${lines}\n*Total: ${fmtMoney(doc.total)}*${!isEstimate ? `\nPaid: ${fmtMoney(doc.paidAmount)}\nBalance: *${fmtMoney(doc.balanceDue)}*` : ""}\n${doc.note || s.defaultNote || ""}\nPh: ${phonesLine}`;
     };
     const waPhone = normalizePhoneForWa(doc.customerPhone);
     openModal(
@@ -1591,25 +1757,85 @@
   function printA4(doc, isEstimate) {
     const s = DB.getState().settings || {};
     const docNo = isEstimate ? doc.estimateNo : doc.billNo;
+    const hidePrices = Boolean(isEstimate && doc.hidePrices);
+    const items = doc.items || [];
+    const savings = hidePrices ? 0 : items.reduce((sum, l) => {
+      const diff = Number(l.mrp || 0) - Number(l.price || 0);
+      return sum + (diff > 0 ? diff * Number(l.qty || 0) : 0);
+    }, 0);
+    const docType = isEstimate ? "ESTIMATE" : doc.taxEnabled ? "TAX INVOICE" : "CASH BILL";
+    const payStatus = isEstimate ? "QUOTE" : Number(doc.balanceDue || 0) <= 0 ? "PAID" : Number(doc.paidAmount || 0) > 0 ? "PARTIAL" : "UNPAID";
+
     $("#printArea").innerHTML = `
-      <div class="print-head">
-        <img src="logo.png" alt="Logo"/>
-        <div><h2 style="margin:0">${esc(s.businessName)}</h2><div>${esc(s.address)}</div><div>Ph: ${esc((s.phones || []).join(", "))}</div></div>
-      </div>
-      <div style="display:flex;justify-content:space-between;margin-bottom:10px">
-        <div><strong>${isEstimate ? "ESTIMATE" : "INVOICE"}:</strong> ${esc(docNo)}<br/><strong>Date:</strong> ${esc(doc.date)}</div>
-        <div style="text-align:right"><strong>Customer:</strong> ${esc(doc.customerName || "Walk-in")}<br/>${esc(doc.customerPhone || "")}</div>
-      </div>
-      <table><thead><tr><th>#</th><th>Item</th><th>Qty</th><th>MRP</th><th>Rate</th><th>War.</th><th>Amount</th></tr></thead>
-      <tbody>${(doc.items || []).map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td>${l.qty}</td><td>${fmtMoney(l.mrp)}</td><td>${fmtMoney(l.price)}</td><td>${esc(l.warranty || "—")}</td><td>${fmtMoney(l.qty * l.price)}</td></tr>`).join("")}</tbody></table>
-      <div style="max-width:260px;margin-left:auto">
-        <div>Subtotal: <b>${fmtMoney(doc.subtotal)}</b></div>
-        ${doc.discountAmount ? `<div>Discount: <b>-${fmtMoney(doc.discountAmount)}</b></div>` : ""}
-        ${doc.taxEnabled ? `<div>CGST (${doc.gstRate / 2}%): ${fmtMoney(doc.cgst)}</div><div>SGST (${doc.gstRate / 2}%): ${fmtMoney(doc.sgst)}</div>` : ""}
-        <div style="font-size:16px;border-top:1px solid #000;margin-top:4px;padding-top:4px"><strong>Total: ${fmtMoney(doc.total)}</strong></div>
-        ${!isEstimate ? `<div>Paid (${esc(doc.paymentMethod)}): ${fmtMoney(doc.paidAmount)}</div><div><strong>Balance Due: ${fmtMoney(doc.balanceDue)}</strong></div>` : ""}
-      </div>
-      ${doc.note ? `<div style="margin-top:18px;border-top:1px dashed #aaa;padding-top:8px"><strong>Note / Regards:</strong> ${esc(doc.note)}</div>` : ""}`;
+      <div class="inv-shell">
+        <div class="inv-banner">
+          <div class="inv-banner-left">
+            <img src="logo.png" class="inv-logo" alt="Logo"/>
+            <div>
+              <h2 class="inv-brand">${esc(s.businessName || "POPY ELECTRICALS")}</h2>
+              <div class="inv-addr">${esc(s.address || "")}</div>
+              <div class="inv-addr">Ph: ${esc((s.phones || []).join(" / "))}${s.gstin ? " · GSTIN: " + esc(s.gstin) : ""}</div>
+            </div>
+          </div>
+          <div class="inv-badge">${docType}</div>
+        </div>
+
+        <div class="inv-meta-grid">
+          <div class="inv-meta-box">
+            <div class="inv-meta-title">Bill To</div>
+            <div style="font-size:14px;font-weight:800">${esc(doc.customerName || "Walk-in Customer")}</div>
+            ${doc.customerPhone ? `<div>Phone: ${esc(doc.customerPhone)}</div>` : ""}
+          </div>
+          <div class="inv-meta-box">
+            <div class="inv-meta-title">${isEstimate ? "Estimate Details" : "Invoice Details"}</div>
+            <div><b>${isEstimate ? "Est. No" : "Invoice No"}:</b> ${esc(docNo)}</div>
+            <div><b>Date:</b> ${esc(doc.date || "")}</div>
+            ${!isEstimate ? `<div><b>Status:</b> ${payStatus} · <b>Mode:</b> ${esc(doc.paymentMethod || "Unpaid")}</div>` : ""}
+          </div>
+        </div>
+
+        <table class="inv-table">
+          <thead>
+            ${hidePrices
+              ? `<tr><th style="width:40px">#</th><th>Item Description</th><th style="width:120px;text-align:right">Qty</th></tr>`
+              : `<tr><th style="width:36px">#</th><th>Item Description</th><th style="width:68px">Qty</th><th style="width:76px">MRP</th><th style="width:76px">Rate</th><th style="width:64px">War.</th><th style="width:92px;text-align:right">Amount</th></tr>`}
+          </thead>
+          <tbody>
+            ${items.map((l, i) => hidePrices
+              ? `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td style="text-align:right"><b>${l.qty} ${esc(l.unit || "pcs")}</b></td></tr>`
+              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td><td>${l.qty} ${esc(l.unit || "pcs")}</td><td>${fmtMoney(l.mrp)}</td><td>${fmtMoney(l.price)}</td><td>${esc(l.warranty || "—")}</td><td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
+            ).join("")}
+          </tbody>
+        </table>
+
+        <div class="inv-bottom">
+          <div class="inv-words">
+            <div class="inv-meta-title">Amount in Words</div>
+            <div style="font-weight:700;color:#0f172a;margin-bottom:6px">${esc(DB.numberToIndianWords(doc.total))}</div>
+            ${savings > 0 ? `<div class="inv-save">You Saved ${fmtMoney(savings)} on MRP!</div>` : ""}
+            ${s.upiId && !isEstimate ? `<div style="margin-top:8px"><b>UPI ID:</b> ${esc(s.upiId)}</div>` : ""}
+            ${doc.note ? `<div style="margin-top:8px"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
+          </div>
+          <div class="inv-totals">
+            ${!hidePrices ? `<div class="inv-trow"><span>Subtotal</span><span>${fmtMoney(doc.subtotal)}</span></div>` : ""}
+            ${!hidePrices && doc.discountAmount ? `<div class="inv-trow"><span>Discount</span><span>-${fmtMoney(doc.discountAmount)}</span></div>` : ""}
+            ${!hidePrices && doc.taxEnabled ? `<div class="inv-trow"><span>CGST (${doc.gstRate / 2}%)</span><span>${fmtMoney(doc.cgst)}</span></div><div class="inv-trow"><span>SGST (${doc.gstRate / 2}%)</span><span>${fmtMoney(doc.sgst)}</span></div>` : ""}
+            <div class="inv-trow grand"><span>Grand Total</span><span>${fmtMoney(doc.total)}</span></div>
+            ${!isEstimate ? `<div class="inv-trow"><span>Paid (${esc(doc.paymentMethod || "Unpaid")})</span><span>${fmtMoney(doc.paidAmount)}</span></div><div class="inv-trow" style="font-weight:800;color:${Number(doc.balanceDue || 0) > 0 ? "#c2410c" : "#15803d"}"><span>Balance Due</span><span>${fmtMoney(doc.balanceDue)}</span></div>` : ""}
+          </div>
+        </div>
+
+        <div class="inv-foot">
+          <div style="max-width:60%">
+            <b>Terms & Conditions:</b><br/>
+            ${esc(s.termsText || "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.")}
+          </div>
+          <div class="inv-sign">
+            <div>For <b>${esc(s.businessName || "POPY ELECTRICALS")}</b></div>
+            <div class="inv-sign-line">Authorized Signatory</div>
+          </div>
+        </div>
+      </div>`;
     window.print();
   }
 
@@ -1689,6 +1915,8 @@
           <div style="display:flex;align-items:center;gap:8px"><input id="setGstRate" class="input" style="width:64px;min-height:35px" type="number" value="${s.gstRate || 18}"/><input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/></div>
         </div>
         <div class="field"><label>Default Note / Regards</label><textarea id="setNote" class="textarea">${esc(s.defaultNote || "")}</textarea></div>
+        <div class="field"><label>GSTIN (optional — shown on A4 & HD Receipt)</label><input id="setGstin" class="input" placeholder="e.g. 32ABCDE1234F1Z5" value="${esc(s.gstin || "")}" /></div>
+        <div class="field"><label>Invoice Terms & Conditions</label><textarea id="setTerms" class="textarea">${esc(s.termsText || "")}</textarea></div>
         <div class="row-2">
           <div class="field"><label>UPI ID</label><input id="setUpiId" class="input" value="${esc(s.upiId || "")}" /></div>
           <div class="field"><label>UPI Payee</label><input id="setUpiName" class="input" value="${esc(s.upiName || "")}" /></div>
@@ -1754,6 +1982,8 @@
         taxEnabled: $("#setTaxOn").checked,
         gstRate: Number($("#setGstRate").value || 18),
         defaultNote: $("#setNote").value,
+        gstin: $("#setGstin").value.trim().toUpperCase(),
+        termsText: $("#setTerms").value.trim(),
         upiId: $("#setUpiId").value.trim(),
         upiName: $("#setUpiName").value.trim(),
         googleReviewUrl: $("#setReview").value.trim(),

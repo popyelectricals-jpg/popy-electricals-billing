@@ -116,7 +116,7 @@ let itemPageLimit = 40;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function isStandalone() {
@@ -312,6 +312,7 @@ let itemPageLimit = 40;
 
   // ---------- Modal ----------
   function openModal(title, bodyHtml, onClose) {
+    openModal._confirmClose = null;
     $("#modalRoot").innerHTML = `
       <div class="modal-backdrop" id="modalBackdrop">
         <div class="modal-sheet" role="dialog" aria-modal="true">
@@ -377,6 +378,14 @@ let itemPageLimit = 40;
 
     if (!status.authReady) {
       overlay.innerHTML = `<div class="gate-card"><img src="logo.png" class="gate-logo" alt="Logo"/><h1 class="gate-title">POPY ELECTRICALS</h1><p class="gate-sub">Checking secure session…</p></div>`;
+      return;
+    }
+
+    if (unlockedSession && !needsCloudLogin && hasPin && lock.remainingSeconds <= 0) {
+      overlay.classList.add("hidden");
+      render();
+      DB.refreshAll({ silentIfNoPin: true });
+      maybePromptGsPin();
       return;
     }
 
@@ -1800,6 +1809,8 @@ let itemPageLimit = 40;
             };
             DB.upsertRecord(isPur ? "suppliers" : "customers", newP, `Quick-added ${isPur ? "supplier" : "buyer"} ${newP.name}`);
             doc[isPur ? "supplierId" : "customerId"] = newP.id;
+            doc[isPur ? "supplierName" : "customerName"] = newP.name;
+            doc[isPur ? "supplierPhone" : "customerPhone"] = newP.phone;
             partyDd.classList.add("hidden");
             showToast(`Saved ${newP.name}!`);
           });
@@ -1927,7 +1938,12 @@ let itemPageLimit = 40;
         // Auto-create Buyer for unlinked credit bills so zero Udhar ever hides from Buyers tab!
         if (isBill && !saved.customerId && saved.balanceDue > 0 && saved.customerName) {
           const matchPh = normalizePhoneKey(saved.customerPhone);
-          const foundCust = (DB.getState().customers || []).find((c) => matchPh && normalizePhoneKey(c.phone) === matchPh);
+          const matchNm = String(saved.customerName || "").trim().toLowerCase();
+          const foundCust = (DB.getState().customers || []).find((c) => {
+            if (matchPh && normalizePhoneKey(c.phone) === matchPh) return true;
+            if (!matchPh && matchNm && String(c.name || "").trim().toLowerCase() === matchNm) return true;
+            return false;
+          });
           if (foundCust) {
             saved.customerId = foundCust.id;
           } else {
@@ -1955,8 +1971,8 @@ let itemPageLimit = 40;
           if (existingP) {
             const newPh = isPur ? saved.supplierPhone : saved.customerPhone;
             const newAd = isPur ? saved.supplierAddress : saved.customerAddress;
-            if ((newPh && newPh !== existingP.phone) || (newAd && newAd !== existingP.address)) {
-              DB.upsertRecord(partyCol, { ...existingP, phone: newPh || existingP.phone, address: newAd || existingP.address });
+            if (newPh !== existingP.phone || newAd !== existingP.address) {
+              DB.upsertRecord(partyCol, { ...existingP, phone: newPh, address: newAd });
             }
           }
         }
@@ -2024,10 +2040,11 @@ let itemPageLimit = 40;
         }
 
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-        // Cap stored cashPaid so returning change never inflates Cash (Today) reports!
+        // Cap stored cashPaid & upiPaid so returning change never inflates Cash/UPI reports!
         if (!isEst && nt.changeDue > 0) {
           saved.tenderedCash = Number(doc.cashPaid || 0);
-          saved.cashPaid = Math.max(0, Math.round((saved.paidAmount - Number(saved.upiPaid || 0)) * 100) / 100);
+          saved.upiPaid = Math.min(Number(saved.upiPaid || 0), saved.paidAmount);
+          saved.cashPaid = Math.max(0, Math.round((saved.paidAmount - saved.upiPaid) * 100) / 100);
         }
         DB.upsertRecord(col, saved, `${existingDoc ? "Edited" : "Created"} ${saved[noField]} (${fmtMoney(saved.total)} · Paid ${fmtMoney(saved.paidAmount)})`, stockUpdate);
         render();
@@ -3043,7 +3060,7 @@ let itemPageLimit = 40;
       if (!src) return;
       const copy = JSON.parse(JSON.stringify(src));
       delete copy.id; delete copy.billNo;
-      copy.date = todayStr(); copy.paidAmount = 0; copy.cashPaid = 0; copy.upiPaid = 0; copy.balanceDue = Number(copy.total || 0); copy.paymentMethod = "Unpaid"; copy.status = "Active";
+      copy.date = todayStr(); copy.paidAmount = 0; copy.cashPaid = 0; copy.upiPaid = 0; copy.allocatedFromPayments = 0; copy.fifoCash = 0; copy.fifoUpi = 0; delete copy.tenderedCash; copy.balanceDue = Number(copy.total || 0); copy.paymentMethod = "Unpaid"; copy.status = "Active";
       openDocEditor("bill", null, copy);
     }));
     document.querySelectorAll("[data-dup-est]").forEach((b) => b.addEventListener("click", () => {
@@ -3142,7 +3159,7 @@ let itemPageLimit = 40;
     document.querySelectorAll("[data-cancel-pur]").forEach((b) => b.addEventListener("click", () => {
       const p = state.purchases.find((x) => x.id === b.dataset.cancelPur);
       if (!p || !confirm(`Cancel ${p.purchaseNo}? Added stock & linked payments will be reversed.`)) return;
-      const c = { ...p, status: "Cancelled" };
+      const c = { ...p, status: "Cancelled", balanceDue: 0 };
       const cleanPay = DB.cleanupPaymentsForDoc(p.id, DB.getState());
       cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to cancelled ${p.purchaseNo}`));
       if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for ${p.purchaseNo}`);
@@ -3310,7 +3327,7 @@ let itemPageLimit = 40;
     $("#statusPill").addEventListener("click", openSyncHealthModal);
     $("#refreshBtn").addEventListener("click", async () => {
       showToast("Syncing…");
-      const res = await DB.refreshAll();
+      const res = await DB.refreshAll({ force: true });
       if (res && res.offline) showToast("Offline — showing saved local data.");
       else if (res && res.ok) showToast("Synced with Firebase & Google Sheets!");
       else showToast((res && res.error) || "Sync finished with warnings.");

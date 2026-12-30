@@ -22,9 +22,9 @@ const TAB_DEFS = {
       "customerAddress", "customerGstin",
       "itemsSummary", "itemsJson", "subtotal", "discountType",
       "discountValue", "discountAmount", "taxEnabled", "gstRate",
-      "cgst", "sgst", "total", "paidAmount", "balanceDue",
+      "cgst", "sgst", "total", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
       "commissionType", "commissionValue", "commissionAmount",
-      "paymentMethod", "status", "photoUrl", "note", "updatedAt", "deleted",
+      "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
   Estimates: {
@@ -43,32 +43,32 @@ const TAB_DEFS = {
       "supplierPhone", "supplierAddress", "supplierGstin",
       "itemsSummary", "itemsJson", "subtotal",
       "discountType", "discountValue", "discountAmount", "taxEnabled",
-      "gstRate", "cgst", "sgst", "total", "paidAmount", "balanceDue",
-      "paymentMethod", "status", "photoUrl", "note", "updatedAt", "deleted",
+      "gstRate", "cgst", "sgst", "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
+      "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
   Suppliers: {
     headers: [
       "id", "name", "phone", "gstin", "address", "category",
-      "openingBalance", "creditLimit", "photoUrl", "note", "updatedAt", "deleted",
+      "openingBalance", "creditLimit", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
   Customers: {
     headers: [
       "id", "name", "phone", "gstin", "address", "type",
-      "openingBalance", "creditLimit", "photoUrl", "note", "updatedAt", "deleted",
+      "openingBalance", "creditLimit", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
   Payments: {
     headers: [
       "id", "date", "partyType", "partyId", "partyName",
-      "amount", "method", "reference", "photoUrl", "note", "updatedAt", "deleted",
+      "amount", "allocatedAmount", "allocationsJson", "method", "reference", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
   Items: {
     headers: [
       "id", "name", "sku", "category", "unit", "mrp", "price",
-      "stock", "lowStock", "gstRate", "warranty", "photoUrl", "updatedAt", "deleted",
+      "stock", "lowStock", "gstRate", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },
   Expenses: {
@@ -86,8 +86,8 @@ const TAB_DEFS = {
 
 const NUMERIC_FIELDS = [
   "subtotal", "discountValue", "discountAmount", "gstRate", "cgst", "sgst",
-  "total", "paidAmount", "balanceDue", "mrp", "price", "stock", "lowStock",
-  "amount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
+  "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue", "mrp", "price", "stock", "lowStock",
+  "amount", "allocatedAmount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
 ];
 
 const MAX_PIN_ATTEMPTS = 8;
@@ -246,6 +246,12 @@ function recordToHeaderRow(rec, headerRow, existingData, isDeleted) {
     if (h === "itemsJson") {
       return typeof rec.items === "string" ? rec.items : JSON.stringify(rec.items || []);
     }
+    if (h === "photoUrlsJson") {
+      return JSON.stringify(Array.isArray(rec.photoUrls) ? rec.photoUrls : []);
+    }
+    if (h === "allocationsJson") {
+      return JSON.stringify(Array.isArray(rec.allocations) ? rec.allocations : []);
+    }
     if (h === "itemsSummary") {
       return rec.itemsSummary || buildItemsSummary(rec.items);
     }
@@ -267,6 +273,12 @@ function rowToRecord(obj, headerRow) {
     if (h === "itemsJson") {
       try { out.items = obj.itemsJson ? JSON.parse(String(obj.itemsJson)) : []; }
       catch (e) { out.items = []; }
+    } else if (h === "photoUrlsJson") {
+      try { out.photoUrls = obj.photoUrlsJson ? JSON.parse(String(obj.photoUrlsJson)) : []; }
+      catch (e) { out.photoUrls = []; }
+    } else if (h === "allocationsJson") {
+      try { out.allocations = obj.allocationsJson ? JSON.parse(String(obj.allocationsJson)) : []; }
+      catch (e) { out.allocations = []; }
     } else if (h === "deleted") {
       out.deleted = String(obj.deleted || "").toUpperCase() === "YES";
     } else if (NUMERIC_FIELDS.indexOf(h) !== -1) {

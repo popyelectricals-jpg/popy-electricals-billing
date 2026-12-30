@@ -297,12 +297,86 @@
       enablePaymentReceipt: true,
       defaultEstimateHidePrices: false,
       defaultLowStock: 5,
+      defaultTaxMode: "exclusive", // "exclusive" (Without GST) | "inclusive" (With GST inside price)
       taxEnabled: Boolean(t.enabled),
       gstRate: Number(t.gstRate || 18),
       upiId: p.upiId || "",
       upiName: p.upiName || b.name || "POPY ELECTRICALS",
       googleReviewUrl: p.googleReviewUrl || "",
       updatedAt: "1970-01-01T00:00:00.000Z",
+    };
+  }
+
+  const BIN_RETENTION_MS = 30 * 86400000; // 30 days
+
+  function purgeExpiredBin(binList, nowMs) {
+    const now = nowMs || Date.now();
+    return (Array.isArray(binList) ? binList : []).filter((entry) => {
+      if (!entry || !entry.deletedAt) return false;
+      const t = parseTs(entry.deletedAt);
+      return t > 0 && now - t <= BIN_RETENTION_MS;
+    });
+  }
+
+  /**
+   * Pure tax calculation supporting BOTH Exclusive (adds GST on top)
+   * and Inclusive (GST already included inside price — Grand Total stays exact!).
+   */
+  function computeTaxSplit(amountAfterDiscount, gstRate, taxEnabled, taxMode) {
+    const base = Math.max(0, Number(amountAfterDiscount || 0));
+    if (!taxEnabled || Number(gstRate || 0) <= 0) {
+      return { taxable: Math.round(base * 100) / 100, gstRate: 0, cgst: 0, sgst: 0, total: Math.round(base * 100) / 100, taxMode: taxMode || "exclusive" };
+    }
+    const rate = Math.max(0, Number(gstRate || 0));
+    if (taxMode === "inclusive") {
+      const taxable = Math.round((base / (1 + rate / 100)) * 100) / 100;
+      const taxTotal = Math.round((base - taxable) * 100) / 100;
+      const cgst = Math.round((taxTotal / 2) * 100) / 100;
+      const sgst = Math.round((taxTotal - cgst) * 100) / 100;
+      return { taxable, gstRate: rate, cgst, sgst, total: Math.round(base * 100) / 100, taxMode: "inclusive" };
+    }
+    const taxTotal = Math.round(((base * rate) / 100) * 100) / 100;
+    const cgst = Math.round((taxTotal / 2) * 100) / 100;
+    const sgst = Math.round((taxTotal - cgst) * 100) / 100;
+    return { taxable: Math.round(base * 100) / 100, gstRate: rate, cgst, sgst, total: Math.round((base + taxTotal) * 100) / 100, taxMode: "exclusive" };
+  }
+
+  /**
+   * Estimate live storage & quota usage across LocalStorage, Firestore, Sheets & Drive.
+   */
+  function computeUsageStats(appState) {
+    const st = appState || {};
+    const cols = ["bills", "estimates", "purchases", "items", "expenses", "suppliers", "customers", "payments"];
+    let totalDocs = 0;
+    let totalRows = 0;
+    const photoSet = new Set();
+    cols.forEach((c) => {
+      const arr = Array.isArray(st[c]) ? st[c] : [];
+      totalDocs += arr.length;
+      totalRows += arr.length + 1; // + header row
+      arr.forEach((rec) => {
+        normalizePhotos(rec).forEach((u) => photoSet.add(u));
+      });
+    });
+    const jsonBytes = JSON.stringify(st).length;
+    const localKb = Math.round((jsonBytes / 1024) * 10) / 10;
+    const sheetsCells = totalRows * 24;
+    const photoCount = photoSet.size;
+    const driveMb = Math.round(photoCount * 0.12 * 10) / 10; // ~120 KB avg compressed JPEG
+    return {
+      totalDocs,
+      localKb,
+      localLimitKb: 5120,
+      localPct: Math.min(100, Math.round((localKb / 5120) * 100)),
+      firestoreDocs: totalDocs + (st.auditLog || []).length + 2,
+      firestoreEstKb: localKb,
+      firestoreLimitMb: 1024,
+      sheetsRows: totalRows,
+      sheetsCells,
+      sheetsLimitCells: 10000000,
+      photoCount,
+      driveEstMb: driveMb,
+      driveLimitGb: 15,
     };
   }
 
@@ -316,6 +390,7 @@
       suppliers: [],
       customers: [],
       payments: [],
+      recycleBin: [],
       auditLog: [],
       deletedIds: { bills: {}, estimates: {}, purchases: {}, items: {}, expenses: {}, suppliers: {}, customers: {}, payments: {} },
       settings: defaultSettingsFromConfig(cfg),
@@ -336,6 +411,7 @@
       suppliers: Array.isArray(raw.suppliers) ? raw.suppliers : [],
       customers: Array.isArray(raw.customers) ? raw.customers : [],
       payments: Array.isArray(raw.payments) ? raw.payments : [],
+      recycleBin: purgeExpiredBin(raw.recycleBin),
       auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
       deletedIds: {
         bills: del.bills && typeof del.bills === "object" ? del.bills : {},
@@ -783,6 +859,9 @@
     computeFinancialSummary,
     allocatePaymentToDocs,
     cleanupPaymentsForDoc,
+    computeTaxSplit,
+    computeUsageStats,
+    purgeExpiredBin,
     normalizePhotos,
     normalizeState,
     createEmptyState,
@@ -1453,22 +1532,66 @@
 
   function deleteRecord(col, id, auditSummary, extraItemUpdates) {
     const ts = nowIso();
+    const doomed = state[col].find((r) => r.id === id);
     const nextDel = { ...state.deletedIds[col], [id]: { deletedAt: ts } };
     const nextList = state[col].filter((r) => r.id !== id);
     const nextItems = extraItemUpdates && extraItemUpdates.items ? extraItemUpdates.items : state.items;
     const changedItems = extraItemUpdates && extraItemUpdates.changedItems ? extraItemUpdates.changedItems : [];
+    const nextBin = purgeExpiredBin(state.recycleBin);
+    if (doomed) {
+      nextBin.unshift({
+        id: "bin-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 5),
+        col,
+        label: doomed.billNo || doomed.estimateNo || doomed.purchaseNo || doomed.name || doomed.title || id,
+        data: doomed,
+        deletedAt: ts,
+      });
+    }
 
     saveLocal({
       ...state,
       [col]: nextList,
       items: col === "items" ? nextList : nextItems,
+      recycleBin: nextBin,
       deletedIds: { ...state.deletedIds, [col]: nextDel },
       auditLog: auditSummary ? addAuditEntry("DELETE", col, id, auditSummary) : state.auditLog,
     });
     pushTombstoneToFirestore(col, id, ts);
     changedItems.forEach((it) => pushRecordToFirestore("items", it));
     pushConfigToFirestore();
-    syncWithSheets({ silentIfNoPin: true });
+    scheduleSheetsSync();
+  }
+
+  function restoreFromBin(binId) {
+    const entry = (state.recycleBin || []).find((x) => x.id === binId);
+    if (!entry || !entry.col || !entry.data) return { ok: false, error: "Entry not found." };
+    const ts = nowIso();
+    const restored = { ...entry.data, updatedAt: ts };
+    const nextBin = (state.recycleBin || []).filter((x) => x.id !== binId);
+    const col = entry.col;
+    const list = (state[col] || []).filter((r) => r.id !== restored.id);
+    list.unshift(restored);
+    const nextDel = { ...state.deletedIds[col] };
+    delete nextDel[restored.id];
+
+    saveLocal({
+      ...state,
+      [col]: list,
+      recycleBin: nextBin,
+      deletedIds: { ...state.deletedIds, [col]: nextDel },
+      auditLog: addAuditEntry("RESTORE", col, restored.id, `Restored ${entry.label} from Recycle Bin`),
+    });
+    pushRecordToFirestore(col, restored);
+    pushConfigToFirestore();
+    scheduleSheetsSync();
+    return { ok: true, entry };
+  }
+
+  function purgeBinItem(binId) {
+    saveLocal({
+      ...state,
+      recycleBin: (state.recycleBin || []).filter((x) => x.id !== binId),
+    });
   }
 
   function updateSettings(partialSettings) {
@@ -1649,6 +1772,8 @@
     upsertRecord,
     batchUpsertRecords,
     deleteRecord,
+    restoreFromBin,
+    purgeBinItem,
     updateSettings,
     refreshAll,
     syncWithSheets,

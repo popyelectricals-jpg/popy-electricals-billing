@@ -279,7 +279,7 @@ test("21. computePartyLedger does NOT double-count FIFO-allocated CRM payments",
   assert.strictEqual(ledger.balanceDue, 500); // NOT 0!
 });
 
-test("22. Deleting/cancelling a bill cleans up orphaned FIFO payments", () => {
+test("22. Deleting/cancelling a bill preserves customer payment amount as unallocated credit", () => {
   const state = db.normalizeState({
     payments: [
       { id: "p-only", amount: 500, allocatedAmount: 500, allocations: [{ docId: "b1", amount: 500 }] },
@@ -287,11 +287,16 @@ test("22. Deleting/cancelling a bill cleans up orphaned FIFO payments", () => {
     ],
   });
   const clean = db.cleanupPaymentsForDoc("b1", state);
-  assert.deepStrictEqual(clean.deletedPaymentIds, ["p-only"]);
-  assert.strictEqual(clean.updatedPayments.length, 1);
-  assert.strictEqual(clean.updatedPayments[0].id, "p-shared");
-  assert.strictEqual(clean.updatedPayments[0].amount, 500);
-  assert.strictEqual(clean.updatedPayments[0].allocatedAmount, 500);
+  assert.deepStrictEqual(clean.deletedPaymentIds, []);
+  assert.strictEqual(clean.updatedPayments.length, 2);
+  const pOnly = clean.updatedPayments.find((p) => p.id === "p-only");
+  assert.strictEqual(pOnly.amount, 500);
+  assert.strictEqual(pOnly.allocatedAmount, 0);
+  assert.ok(pOnly.updatedAt);
+  const pShared = clean.updatedPayments.find((p) => p.id === "p-shared");
+  assert.strictEqual(pShared.amount, 800);
+  assert.strictEqual(pShared.allocatedAmount, 500);
+  assert.ok(pShared.updatedAt);
 });
 
 test("23. GST Inclusive vs Exclusive calculates accurately (Inclusive keeps Grand Total unchanged)", () => {
@@ -434,6 +439,61 @@ test("31. db.js guards Sheets sync against auto-retry lockout on Invalid TEAM_PI
   assert.ok(src.includes("let sheetsPinRejected = false;"));
   assert.ok(src.includes("if (sheetsPinRejected && !opts.force)"));
   assert.ok(src.includes("isSheetsPinRejected: () => sheetsPinRejected"));
+});
+
+test("32. mergeStates preserves 30-day Recycle Bin entries across sync merges", () => {
+  const nowIso = new Date().toISOString();
+  const loc = db.normalizeState({
+    recycleBin: [{ id: "bin-1", col: "bills", label: "PE-001", data: { id: "b1" }, deletedAt: nowIso }],
+  });
+  const rem = db.normalizeState({ bills: [] });
+  const merged = db.mergeStates(loc, rem);
+  assert.strictEqual(merged.recycleBin.length, 1);
+  assert.strictEqual(merged.recycleBin[0].id, "bin-1");
+});
+
+test("33. applyStockDeltas allows true negative stock so cancel/delete never creates phantom stock", () => {
+  const items = [{ id: "i1", name: "Fan", stock: 2 }];
+  const b1 = { status: "Active", items: [{ itemId: "i1", qty: 5 }] };
+  const s1 = db.applyStockDeltas(items, db.computeStockDeltas(null, b1));
+  assert.strictEqual(s1.items[0].stock, -3);
+  const s2 = db.applyStockDeltas(s1.items, db.computeStockDeltas(b1, null));
+  assert.strictEqual(s2.items[0].stock, 2);
+});
+
+test("34. localDateStr returns local YYYY-MM-DD and computeWarrantyUntil handles ISO timestamps", () => {
+  const d = new Date(2026, 11, 1, 0, 15, 0); // Dec 1 00:15 local
+  assert.strictEqual(db.localDateStr(d), "2026-12-01");
+  assert.strictEqual(db.computeWarrantyUntil("2026-12-30T00:00:00.000Z", "1y"), "2027-12-30");
+});
+
+test("35. Code.gs includes FIFO tracking columns, Settings key lookup, and Date/formula safety", () => {
+  const fs = require("fs");
+  const code = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(code.includes('"allocatedFromPayments", "fifoCash", "fifoUpi"'));
+  assert.ok(code.includes("obj.id || obj.key"));
+  assert.ok(code.includes("function sanitizeSheetCell("));
+  assert.ok(code.includes('h === "date" && obj[h] instanceof Date'));
+});
+
+test("36. computeFinancialSummary receivables use per-bill balanceDue (overpayment never erases other customer's Udhar)", () => {
+  const state = db.normalizeState({
+    bills: [
+      { id: "b1", date: "2026-12-30", total: 1000, paidAmount: 1500, cashPaid: 1500, balanceDue: 0, status: "Active" },
+      { id: "b2", date: "2026-12-30", total: 500, paidAmount: 0, balanceDue: 500, status: "Active" },
+    ],
+  });
+  const fin = db.computeFinancialSummary(state, "0000-01-01", "9999-12-31");
+  assert.strictEqual(fin.receivables, 500);
+});
+
+test("37. computeFinancialSummary exposes bankChequeCollected bucket", () => {
+  const state = db.normalizeState({
+    payments: [{ id: "p1", date: "2026-12-30", partyType: "customer", amount: 750, method: "Cheque" }],
+  });
+  const fin = db.computeFinancialSummary(state, "2026-12-30", "2026-12-30");
+  assert.strictEqual(fin.salesCollected, 750);
+  assert.strictEqual(fin.bankChequeCollected, 750);
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

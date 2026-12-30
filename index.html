@@ -10,7 +10,7 @@
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
-    <link rel="stylesheet" href="styles.css?v=7" />
+    <link rel="stylesheet" href="styles.css?v=8" />
   </head>
   <body>
     <header class="app-header">
@@ -38,17 +38,41 @@
       <button class="nav-btn active" data-tab="dashboard" type="button">
         <span class="ico">🏠</span><span>Home</span>
       </button>
-      <button class="nav-btn" data-tab="sales" type="button">
-        <span class="ico">🧾</span><span>Sales</span>
+      <button class="nav-btn desk-only" data-go="estimates" type="button">
+        <span class="ico">📋</span><span>Estimates</span>
       </button>
-      <button class="nav-btn" data-tab="stock" type="button">
-        <span class="ico">📦</span><span>Stock</span>
+      <button class="nav-btn" data-tab="sales" data-go="bills" type="button">
+        <span class="ico">🧾</span><span class="mob-label">Sales</span><span class="desk-label">Bills</span>
+      </button>
+      <button class="nav-btn" data-tab="stock" data-go="items" type="button">
+        <span class="ico">📦</span><span>Items</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="purchases" type="button">
+        <span class="ico">🚚</span><span>Purchases</span>
       </button>
       <button class="nav-btn" data-tab="reports" type="button">
-        <span class="ico">📈</span><span>Reports</span>
+        <span class="ico">📈</span><span>Profit</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="udhar" type="button">
+        <span class="ico">👥</span><span>Buyers</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="suppliers" type="button">
+        <span class="ico">🏭</span><span>Suppliers</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="reorder" type="button">
+        <span class="ico">⚠️</span><span>Low Stock</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="warranty" type="button">
+        <span class="ico">🛡️</span><span>Warranty</span>
       </button>
       <button class="nav-btn" data-tab="expenses" type="button">
         <span class="ico">💸</span><span>Expenses</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="paylink" type="button">
+        <span class="ico">🔗</span><span>Payment Link</span>
+      </button>
+      <button class="nav-btn desk-only" data-go="settings" type="button">
+        <span class="ico">⚙️</span><span>Settings</span>
       </button>
     </nav>
 
@@ -61,9 +85,9 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="config.js?v=7"></script>
-    <script src="db.js?v=7"></script>
-    <script src="crm.js?v=7"></script>
-    <script src="app.js?v=7"></script>
+    <script src="config.js?v=8"></script>
+    <script src="db.js?v=8"></script>
+    <script src="crm.js?v=8"></script>
+    <script src="app.js?v=8"></script>
   </body>
 </html>

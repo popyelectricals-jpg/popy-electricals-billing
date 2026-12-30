@@ -14,6 +14,7 @@
     showToast,
     openPhotoZoom,
     refresh: () => render(),
+    openDocEdit: (kind, doc) => openDocEditor(kind, doc),
     openDocForParty: (partyType, party) => {
       if (partyType === "supplier") {
         openDocEditor("purchase", null, { supplierId: party.id, supplierName: party.name, supplierPhone: party.phone, supplierAddress: party.address, supplierGstin: party.gstin });
@@ -124,19 +125,26 @@
     return d.length === 10 ? "91" + d : d;
   }
 
-  function computeDocTotals(lines, discountType, discountValue, taxEnabled, gstRate, paidAmount) {
+  function computeDocTotals(lines, discountType, discountValue, taxEnabled, gstRate, paidAmount, taxMode) {
     const subtotal = Math.round(lines.reduce((s, l) => s + Number(l.qty || 0) * Number(l.price || 0), 0) * 100) / 100;
     const dVal = Math.max(0, Number(discountValue || 0));
     const discountAmount = Math.min(subtotal, Math.round((discountType === "percent" ? (subtotal * dVal) / 100 : dVal) * 100) / 100);
-    const taxable = Math.max(0, subtotal - discountAmount);
-    const rate = taxEnabled ? Math.max(0, Number(gstRate || 0)) : 0;
-    const taxTotal = Math.round(((taxable * rate) / 100) * 100) / 100;
-    const cgst = Math.round((taxTotal / 2) * 100) / 100;
-    const sgst = Math.round((taxTotal - cgst) * 100) / 100;
-    const total = Math.round((taxable + taxTotal) * 100) / 100;
+    const afterDisc = Math.max(0, subtotal - discountAmount);
+    const split = DB.computeTaxSplit(afterDisc, gstRate, taxEnabled, taxMode || "exclusive");
     const paid = Math.max(0, Number(paidAmount || 0));
-    const balanceDue = Math.max(0, Math.round((total - paid) * 100) / 100);
-    return { subtotal, discountAmount, taxable, gstRate: rate, cgst, sgst, total, paidAmount: paid, balanceDue };
+    const balanceDue = Math.max(0, Math.round((split.total - paid) * 100) / 100);
+    return {
+      subtotal,
+      discountAmount,
+      taxable: split.taxable,
+      gstRate: split.gstRate,
+      taxMode: split.taxMode,
+      cgst: split.cgst,
+      sgst: split.sgst,
+      total: split.total,
+      paidAmount: paid,
+      balanceDue,
+    };
   }
 
   function statusBadge(b) {
@@ -152,7 +160,9 @@
   function updateHeaderStatus() {
     const status = DB.getStatus();
     const state = DB.getState();
-    $("#headerBrandName").textContent = (state.settings && state.settings.businessName) || "POPY ELECTRICALS";
+    const bName = (state.settings && state.settings.businessName) || "POPY ELECTRICALS";
+    $("#headerBrandName").textContent = bName;
+    if ($("#sidebarBrandName")) $("#sidebarBrandName").textContent = bName;
     const pill = $("#statusPill");
     if (!status.online) {
       pill.className = "status-pill offline";
@@ -536,16 +546,13 @@
   }
 
   function renderDashboard(state) {
-    const fin = DB.computeFinancialSummary(state);
+    const today = todayStr();
+    const todayFin = DB.computeFinancialSummary(state, today, today);
+    const allFin = DB.computeFinancialSummary(state);
     const activeBills = state.bills.filter((b) => b.status !== "Cancelled");
-    const totalIncome = fin.salesCollected;
-    const totalBilled = fin.salesBilled;
-    const totalReceivables = fin.receivables;
-    const totalPurchases = fin.purTotal;
-    const supplierPayable = fin.supplierPayable;
-    const totalExpenses = fin.expTotal;
-    const cash = fin.cashCollected;
-    const upi = fin.upiCollected;
+    const todayBills = activeBills.filter((b) => String(b.date || "").slice(0, 10) === today);
+    const totalReceivables = allFin.receivables;
+    const supplierPayable = allFin.supplierPayable;
     const reorderList = DB.rankLowStockItems(state.items, state.bills, 30);
 
     return `
@@ -558,53 +565,26 @@
 
       <div class="kpi-grid">
         <div class="kpi-card income clickable" id="kpiIncome">
-          <div class="kpi-label">Total Income (Collected)</div>
-          <div class="kpi-value">${fmtMoney(totalIncome)}</div>
-          <div class="muted">Billed: ${fmtMoney(totalBilled)}</div>
+          <div class="kpi-label">Today's Income (Collected)</div>
+          <div class="kpi-value">${fmtMoney(todayFin.salesCollected)}</div>
+          <div class="muted">Today Billed: ${fmtMoney(todayFin.salesBilled)} · ${todayBills.length} bill(s)</div>
         </div>
         <div class="kpi-card due clickable" id="kpiDue">
-          <div class="kpi-label">Pending / Partial Due</div>
+          <div class="kpi-label">Total Pending (All-Time)</div>
           <div class="kpi-value">${fmtMoney(totalReceivables)}</div>
-          <div class="muted">${activeBills.length} bills · ${state.estimates.length} est.</div>
-        </div>
-        <div class="kpi-card accent clickable" id="kpiPur">
-          <div class="kpi-label">Purchases (Stock-IN)</div>
-          <div class="kpi-value">${fmtMoney(totalPurchases)}</div>
-          <div class="muted">Payable: ${fmtMoney(supplierPayable)}</div>
-        </div>
-        <div class="kpi-card expense clickable" id="kpiExp">
-          <div class="kpi-label">Total Expenses</div>
-          <div class="kpi-value">${fmtMoney(totalExpenses)}</div>
-          <div class="muted">Net Cash: ${fmtMoney(fin.netProfitCash)}</div>
-        </div>
-      </div>
-
-      <div class="card home-all-sections">
-        <div class="section-head" style="margin-bottom:8px">
-          <h2 style="font-size:15px">All Sections</h2>
-        </div>
-        <div class="hub-grid">
-          <button class="hub-tile" data-hub="bills" type="button"><span class="h-ico">🧾</span><span>Bills</span><span class="h-cnt">${state.bills.length}</span></button>
-          <button class="hub-tile" data-hub="estimates" type="button"><span class="h-ico">📋</span><span>Estimates</span><span class="h-cnt">${state.estimates.length}</span></button>
-          <button class="hub-tile" data-hub="purchases" type="button"><span class="h-ico">🚚</span><span>Purchases</span><span class="h-cnt">${state.purchases.length}</span></button>
-          <button class="hub-tile" data-hub="items" type="button"><span class="h-ico">📦</span><span>Items</span><span class="h-cnt">${state.items.length}</span></button>
-          <button class="hub-tile" data-hub="udhar" type="button"><span class="h-ico">💳</span><span>Pending Due</span><span class="h-cnt">${fmtMoney(totalReceivables)}</span></button>
-          <button class="hub-tile" data-hub="suppliers" type="button"><span class="h-ico">🏭</span><span>Suppliers</span><span class="h-cnt">${fmtMoney(supplierPayable)}</span></button>
-          <button class="hub-tile" data-hub="reorder" type="button"><span class="h-ico">⚠️</span><span>Low Stock</span><span class="h-cnt">${reorderList.length}</span></button>
-          <button class="hub-tile" data-hub="warranty" type="button"><span class="h-ico">🛡️</span><span>Warranty</span><span class="h-cnt">Lookup</span></button>
-          <button class="hub-tile" data-hub="paylink" type="button"><span class="h-ico">🔗</span><span>Payment Link</span><span class="h-cnt">Custom UPI</span></button>
+          <div class="muted">${activeBills.length} total bills · ${state.estimates.length} est.</div>
         </div>
       </div>
 
       <div class="card">
         <div class="section-head" style="margin-bottom:8px">
-          <h2 style="font-size:15px">Payment Split</h2>
-          <button class="btn btn-secondary btn-sm" id="goReportsBtn" type="button">P&L Reports</button>
+          <h2 style="font-size:15px">Today's Payment Split</h2>
+          <button class="btn btn-secondary btn-sm" id="goReportsBtn" type="button">Reports</button>
         </div>
         <div class="summary-row">
-          <div class="mini-stat"><div class="lbl">Cash</div><div class="val" style="color:#4ade80">${fmtMoney(cash)}</div></div>
-          <div class="mini-stat"><div class="lbl">UPI</div><div class="val" style="color:#60a5fa">${fmtMoney(upi)}</div></div>
-          <div class="mini-stat"><div class="lbl">Due</div><div class="val" style="color:#fbbf24">${fmtMoney(totalReceivables)}</div></div>
+          <div class="mini-stat"><div class="lbl">Cash (Today)</div><div class="val" style="color:var(--ok)">${fmtMoney(todayFin.cashCollected)}</div></div>
+          <div class="mini-stat"><div class="lbl">UPI (Today)</div><div class="val" style="color:#2563eb">${fmtMoney(todayFin.upiCollected)}</div></div>
+          <div class="mini-stat"><div class="lbl">Pending (All)</div><div class="val" style="color:var(--warn)">${fmtMoney(totalReceivables)}</div></div>
         </div>
       </div>
 
@@ -692,7 +672,8 @@
             <button class="btn btn-secondary btn-sm" data-receipt-bill="${esc(b.id)}" type="button">Receipt PNG</button>
             <button class="btn btn-secondary btn-sm" data-print-bill="${esc(b.id)}" type="button">A4 Print</button>
             <button class="btn btn-secondary btn-sm" data-edit-bill="${esc(b.id)}" type="button">Edit</button>
-            ${b.status !== "Cancelled" ? `<button class="btn btn-danger btn-sm" data-cancel-bill="${esc(b.id)}" type="button">Cancel</button>` : `<button class="btn btn-danger btn-sm" data-delete-bill="${esc(b.id)}" type="button">Delete</button>`}
+            ${b.status !== "Cancelled" ? `<button class="btn btn-secondary btn-sm" data-cancel-bill="${esc(b.id)}" type="button">Cancel</button>` : ""}
+            <button class="btn btn-danger btn-sm" data-delete-bill="${esc(b.id)}" type="button">Delete</button>
           </div>
         </div>`;
     }).join("");
@@ -1009,7 +990,7 @@
               </div>
             </div>
             <div class="rec-amount">
-              <div class="total" style="color:#ff9c5c">${fmtMoney(it.price)}</div>
+              <div class="total item-price-red">${fmtMoney(it.price)}</div>
               <div class="muted" style="text-decoration:line-through">MRP ${fmtMoney(it.mrp)}</div>
             </div>
           </div>
@@ -1262,6 +1243,7 @@
           discountType: "flat",
           discountValue: 0,
           taxEnabled: Boolean(s.taxEnabled),
+          taxMode: s.defaultTaxMode || "exclusive",
           gstRate: Number(s.gstRate || 18),
           paidAmount: 0,
           cashPaid: 0,
@@ -1280,7 +1262,7 @@
         };
 
     const renderBody = () => {
-      const t = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+      const t = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount, doc.taxMode);
       openModal(
         `${existingDoc ? "Edit" : "New"} ${isBill ? "Bill" : isPur ? "Purchase Bill" : "Estimate"} — ${doc[noField]}`,
         `
@@ -1296,6 +1278,7 @@
             <div id="docPartyDropdown" class="picker-dropdown hidden" style="top:68px"></div>
           </div>
           <div id="creditWarnBanner"></div>
+          <div class="field"><label>Address (auto-filled from ${isPur ? "supplier" : "buyer"})</label><input id="docPartyAddr" class="input" placeholder="Address" value="${esc(isPur ? doc.supplierAddress || "" : doc.customerAddress || "")}" /></div>
           ${isPur ? `<div class="field"><label>Supplier Invoice #</label><input id="docSupBillNo" class="input" value="${esc(doc.supplierBillNo || "")}" /></div>
             <div class="field"><label>Quick Bill Total (₹) — optional if you only attach bill photo</label><input id="docManualTotal" class="input" type="number" step="any" placeholder="Leave 0 when adding items below" value="${doc.manualTotal || ""}" /></div>` : ""}
           ${isEst ? `<div class="switch-row">
@@ -1331,8 +1314,15 @@
             <div class="field"><label>Discount</label><input id="docDiscVal" class="input" type="number" step="any" value="${doc.discountValue}" /></div>
           </div>
           <div class="switch-row">
-            <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div></div>
-            <div style="display:flex;align-items:center;gap:8px"><input id="docTaxRate" class="input" style="width:64px;min-height:35px" type="number" value="${doc.gstRate}"/><input id="docTaxToggle" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${doc.taxEnabled ? "checked" : ""}/></div>
+            <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div><div class="muted">${doc.taxMode === "inclusive" ? "With GST: tax inside price (total unchanged)" : "Without GST: adds tax on top"}</div></div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <select id="docTaxMode" class="select" style="width:112px;min-height:35px;font-size:12px">
+                <option value="exclusive" ${doc.taxMode !== "inclusive" ? "selected" : ""}>Without GST</option>
+                <option value="inclusive" ${doc.taxMode === "inclusive" ? "selected" : ""}>With GST</option>
+              </select>
+              <input id="docTaxRate" class="input" style="width:58px;min-height:35px" type="number" value="${doc.gstRate}"/>
+              <input id="docTaxToggle" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${doc.taxEnabled ? "checked" : ""}/>
+            </div>
           </div>
 
           <div class="totals-box" id="docTotalsBox">
@@ -1387,16 +1377,19 @@
         if (isPur) {
           doc.supplierName = $("#docPartyName").value.trim();
           doc.supplierPhone = $("#docPartyPhone").value.trim();
+          if ($("#docPartyAddr")) doc.supplierAddress = $("#docPartyAddr").value.trim();
           if ($("#docSupBillNo")) doc.supplierBillNo = $("#docSupBillNo").value.trim();
           if ($("#docManualTotal")) doc.manualTotal = Number($("#docManualTotal").value || 0);
         } else {
           doc.customerName = $("#docPartyName").value.trim();
           doc.customerPhone = $("#docPartyPhone").value.trim();
+          if ($("#docPartyAddr")) doc.customerAddress = $("#docPartyAddr").value.trim();
         }
         if (isEst && $("#docHidePrices")) doc.hidePrices = $("#docHidePrices").checked;
         doc.discountType = $("#docDiscType").value;
         doc.discountValue = Number($("#docDiscVal").value || 0);
         doc.taxEnabled = $("#docTaxToggle").checked;
+        if ($("#docTaxMode")) doc.taxMode = $("#docTaxMode").value;
         doc.gstRate = Number($("#docTaxRate").value || 0);
         if (!isEst) {
           doc.cashPaid = Math.max(0, Number($("#docCashPaid").value || 0));
@@ -1413,7 +1406,7 @@
 
       const refreshTotals = () => {
         syncFields();
-        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount, doc.taxMode);
         if (isPur && !doc.items.length && doc.manualTotal > 0) {
           const total = Math.round(doc.manualTotal * 100) / 100;
           const paid = Math.max(0, Number(doc.paidAmount || 0));
@@ -1442,7 +1435,7 @@
         wrap.innerHTML = `<div class="upi-qr-box"><div style="font-weight:800;font-size:13px">Scan to Pay ${fmtMoney(upiAmt)} via UPI</div><img src="${qrImg}" alt="UPI QR"/><div style="font-size:11px;color:#475569">${esc(st.upiId)} · ${esc(doc[noField] || "")}</div></div>`;
       };
 
-      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxRate", "#docCashPaid", "#docUpiPaid"].forEach((sel) => {
+      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxMode", "#docTaxRate", "#docCashPaid", "#docUpiPaid"].forEach((sel) => {
         const el = $(sel);
         if (el) {
           el.addEventListener("input", () => { refreshTotals(); updateUpiQr(); });
@@ -1569,6 +1562,7 @@
             doc[isPur ? "supplierGstin" : "customerGstin"] = p.gstin || "";
             partyInp.value = p.name;
             $("#docPartyPhone").value = p.phone || "";
+            if ($("#docPartyAddr")) $("#docPartyAddr").value = p.address || "";
             partyDd.classList.add("hidden");
             if (isBill && s.enableCreditLimitWarning !== false && Number(p.creditLimit || 0) > 0) {
               const led = DB.computePartyLedger(p, "customer", DB.getState());
@@ -1637,13 +1631,26 @@
           ...l,
           warrantyUntil: l.warranty ? DB.computeWarrantyUntil(doc.date, l.warranty) : "",
         }));
-        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount);
+        let nt = computeDocTotals(doc.items, doc.discountType, doc.discountValue, doc.taxEnabled, doc.gstRate, doc.paidAmount, doc.taxMode);
         if (isPur && !doc.items.length && doc.manualTotal > 0) {
           const total = Math.round(doc.manualTotal * 100) / 100;
           const paid = Math.max(0, Number(doc.paidAmount || 0));
           nt = { ...nt, subtotal: total, total, paidAmount: paid, balanceDue: Math.max(0, Math.round((total - paid) * 100) / 100) };
         }
         const saved = { ...doc, ...nt, paidAmount: isEst ? 0 : nt.paidAmount, balanceDue: isEst ? 0 : nt.balanceDue };
+        // Auto-sync newly typed phone/address back onto linked Buyer or Supplier profile!
+        const partyCol = isPur ? "suppliers" : "customers";
+        const linkedId = isPur ? saved.supplierId : saved.customerId;
+        if (linkedId) {
+          const existingP = (DB.getState()[partyCol] || []).find((x) => x.id === linkedId);
+          if (existingP) {
+            const newPh = isPur ? saved.supplierPhone : saved.customerPhone;
+            const newAd = isPur ? saved.supplierAddress : saved.customerAddress;
+            if ((newPh && newPh !== existingP.phone) || (newAd && newAd !== existingP.address)) {
+              DB.upsertRecord(partyCol, { ...existingP, phone: newPh || existingP.phone, address: newAd || existingP.address });
+            }
+          }
+        }
         if (isBill && Number(saved.commissionValue || 0) > 0) {
           saved.commissionAmount = saved.commissionType === "percent"
             ? Math.round((saved.total * Number(saved.commissionValue)) / 100 * 100) / 100
@@ -2267,15 +2274,17 @@
   function openSettings(initialTab) {
     const s = DB.getState().settings || {};
     const status = DB.getStatus();
-    const tab = ["business", "sync", "features", "logs"].includes(initialTab) ? initialTab : "business";
+    const tab = ["business", "sync", "features", "logs", "bin"].includes(initialTab) ? initialTab : "business";
     const logs = DB.getState().auditLog || [];
+    const bin = DB.purgeExpiredBin(DB.getState().recycleBin || []);
 
     const tabsHtml = `
       <div class="subtabs" style="margin-bottom:14px">
-        <button class="subtab-btn ${tab === "business" ? "active" : ""}" data-set-tab="business" type="button">Business Info</button>
-        <button class="subtab-btn ${tab === "sync" ? "active" : ""}" data-set-tab="sync" type="button">Sync & Security</button>
+        <button class="subtab-btn ${tab === "business" ? "active" : ""}" data-set-tab="business" type="button">Business</button>
+        <button class="subtab-btn ${tab === "sync" ? "active" : ""}" data-set-tab="sync" type="button">Sync</button>
         <button class="subtab-btn ${tab === "features" ? "active" : ""}" data-set-tab="features" type="button">Features</button>
         <button class="subtab-btn ${tab === "logs" ? "active" : ""}" data-set-tab="logs" type="button">Logs (${logs.length})</button>
+        <button class="subtab-btn ${tab === "bin" ? "active" : ""}" data-set-tab="bin" type="button">Bin (${bin.length})</button>
       </div>`;
 
     let body = tabsHtml;
@@ -2295,7 +2304,14 @@
         </div>
         <div class="switch-row">
           <div><div style="font-weight:700;font-size:13px">Default GST On New Bills</div></div>
-          <div style="display:flex;align-items:center;gap:8px"><input id="setGstRate" class="input" style="width:66px;min-height:35px" type="number" value="${s.gstRate || 18}"/><input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <select id="setTaxMode" class="select" style="width:112px;min-height:35px;font-size:12px">
+              <option value="exclusive" ${s.defaultTaxMode !== "inclusive" ? "selected" : ""}>Without GST</option>
+              <option value="inclusive" ${s.defaultTaxMode === "inclusive" ? "selected" : ""}>With GST</option>
+            </select>
+            <input id="setGstRate" class="input" style="width:58px;min-height:35px" type="number" value="${s.gstRate || 18}"/>
+            <input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/>
+          </div>
         </div>
         <div class="row-2">
           <div class="field"><label>GSTIN (optional)</label><input id="setGstin" class="input" value="${esc(s.gstin || "")}" /></div>
@@ -2331,8 +2347,40 @@
         <button id="expLogsCsvBtn" class="btn btn-secondary btn-sm" style="margin-bottom:8px" type="button">Export Logs CSV</button>
         <div id="logsListWrap" style="max-height:52vh;overflow-y:auto"></div>
       `;
-    } else {
+    } else if (tab === "bin") {
+      const nowMs = Date.now();
       body += `
+        <p class="muted" style="margin-top:0">Deleted bills, estimates, purchases, items & parties stay here for <b>30 days</b>, then auto-delete forever.</p>
+        <div style="max-height:55vh;overflow-y:auto">
+          ${bin.length ? bin.map((entry) => {
+            const daysLeft = Math.max(0, Math.ceil((30 * 86400000 - (nowMs - DB.parseTs(entry.deletedAt))) / 86400000));
+            return `
+              <div class="rec-card" style="padding:10px;margin-bottom:8px">
+                <div class="rec-top">
+                  <div>
+                    <div class="rec-title">${esc(entry.label)}</div>
+                    <div class="muted">${esc(entry.col)} · Deleted ${esc(new Date(entry.deletedAt).toLocaleDateString("en-IN"))} · <b>${daysLeft}d left</b></div>
+                  </div>
+                </div>
+                <div class="rec-actions">
+                  <button class="btn btn-ok btn-sm" data-bin-restore="${esc(entry.id)}" type="button">Restore</button>
+                  <button class="btn btn-secondary btn-sm" data-bin-dl="${esc(entry.id)}" type="button">Download</button>
+                  <button class="btn btn-danger btn-sm" data-bin-purge="${esc(entry.id)}" type="button">Delete Forever</button>
+                </div>
+              </div>`;
+          }).join("") : `<div class="empty-state">Recycle Bin is empty!</div>`}
+        </div>
+      `;
+    } else {
+      const usage = DB.computeUsageStats(DB.getState());
+      body += `
+        <div class="card" style="background:var(--bg);margin-bottom:10px">
+          <div style="font-weight:800;font-size:13px;margin-bottom:6px">Storage & Free-Tier Usage (Est.)</div>
+          <div class="muted" style="margin-bottom:4px">📱 <b>LocalStorage:</b> ${usage.localKb} KB / 5,120 KB (${usage.localPct}%)</div>
+          <div class="muted" style="margin-bottom:4px">🔥 <b>Firebase Firestore:</b> ${usage.firestoreDocs} docs (~ ${usage.firestoreEstKb} KB / 1 GiB)</div>
+          <div class="muted" style="margin-bottom:4px">📊 <b>Google Sheets:</b> ${usage.sheetsRows} rows (~ ${usage.sheetsCells.toLocaleString("en-IN")} / 10,000,000 cells)</div>
+          <div class="muted">🖼 <b>Google Drive Photos:</b> ${usage.photoCount} photo(s) (~ ${usage.driveEstMb} MB / 15 GB)</div>
+        </div>
         <div class="card" style="background:var(--bg);margin-bottom:10px">
           <div><b>Firebase:</b> ${status.firebaseConnected ? "Connected" : esc(status.firebaseError || "Offline / Not signed in")}</div>
           <div><b>Google Sheets:</b> ${status.sheetsConnected ? "Synced" : esc(status.sheetsError || "Not synced")}</div>
@@ -2392,6 +2440,7 @@
           estimatePrefix: $("#setEstPfx").value.trim() || "EST",
           purchasePrefix: $("#setPurPfx").value.trim() || "PUR",
           taxEnabled: $("#setTaxOn").checked,
+          defaultTaxMode: $("#setTaxMode").value,
           gstRate: Number($("#setGstRate").value || 18),
           gstin: $("#setGstin").value.trim().toUpperCase(),
           defaultLowStock: Number($("#setDefLow").value || 5),
@@ -2433,6 +2482,22 @@
       drawLogs("");
       $("#logSearchInput").addEventListener("input", (e) => drawLogs(e.target.value));
       $("#expLogsCsvBtn").addEventListener("click", () => downloadFile(DB.rowsToCsv(["timestamp", "actor", "action", "entityType", "entityId", "summary"], logs), `popy-logs-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+    } else if (tab === "bin") {
+      document.querySelectorAll("[data-bin-restore]").forEach((btn) => btn.addEventListener("click", () => {
+        const res = DB.restoreFromBin(btn.dataset.binRestore);
+        showToast(res.ok ? `Restored ${res.entry.label}!` : res.error);
+        render();
+        openSettings("bin");
+      }));
+      document.querySelectorAll("[data-bin-dl]").forEach((btn) => btn.addEventListener("click", () => {
+        const entry = bin.find((x) => x.id === btn.dataset.binDl);
+        if (entry) downloadFile(JSON.stringify(entry, null, 2), `deleted-${entry.label}.json`, "application/json");
+      }));
+      document.querySelectorAll("[data-bin-purge]").forEach((btn) => btn.addEventListener("click", () => {
+        if (!confirm("Permanently delete this item from Recycle Bin? Cannot be undone.")) return;
+        DB.purgeBinItem(btn.dataset.binPurge);
+        openSettings("bin");
+      }));
     } else {
       $("#saveSyncBtn").addEventListener("click", async () => {
         const pin = $("#setGsPin").value.trim();
@@ -2532,6 +2597,8 @@
       cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to cancelled ${doc.billNo}`));
       if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for ${doc.billNo}`);
       DB.upsertRecord("bills", cancelled, `Cancelled ${doc.billNo}`, DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(doc, cancelled)));
+      render();
+      showToast(`${doc.billNo} cancelled & Income updated.`);
     }));
     document.querySelectorAll("[data-delete-bill]").forEach((b) => b.addEventListener("click", () => {
       const doc = state.bills.find((x) => x.id === b.dataset.deleteBill);
@@ -2540,6 +2607,8 @@
       cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to deleted ${doc.billNo}`));
       if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for deleted ${doc.billNo}`);
       DB.deleteRecord("bills", doc.id, `Deleted ${doc.billNo}`, DB.applyStockDeltas(DB.getState().items, DB.computeStockDeltas(doc, null)));
+      render();
+      showToast(`${doc.billNo} deleted & moved to Recycle Bin.`);
     }));
 
     document.querySelectorAll("[data-edit-est]").forEach((b) => b.addEventListener("click", () => openDocEditor("estimate", state.estimates.find((x) => x.id === b.dataset.editEst))));

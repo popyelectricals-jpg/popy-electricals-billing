@@ -470,6 +470,36 @@
   }
 
   /**
+   * Sort search results alphabetically: prefix matches first, then strict A -> Z.
+   */
+  function sortSearchAlpha(list, query, nameFn) {
+    const q = String(query || "").trim().toLowerCase();
+    const getName = typeof nameFn === "function" ? nameFn : (x) => (x && x.name) || "";
+    return (Array.isArray(list) ? list : []).slice().sort((a, b) => {
+      const na = String(getName(a) || "").trim();
+      const nb = String(getName(b) || "").trim();
+      const la = na.toLowerCase();
+      const lb = nb.toLowerCase();
+      if (q) {
+        const pa = la.startsWith(q) ? 0 : 1;
+        const pb = lb.startsWith(q) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+      }
+      return na.localeCompare(nb, "en", { sensitivity: "base", numeric: true });
+    });
+  }
+
+  /**
+   * Backward-compatible multi-photo list helper.
+   */
+  function normalizePhotos(rec) {
+    const arr = Array.isArray(rec && rec.photoUrls) ? rec.photoUrls.filter(Boolean) : [];
+    const single = rec && rec.photoUrl ? String(rec.photoUrl).trim() : "";
+    if (single && !arr.includes(single)) arr.unshift(single);
+    return arr;
+  }
+
+  /**
    * Look up the last rate sold to a repeat customer/electrician/contractor for an item.
    */
   function getLastSoldPrice(customerId, customerPhone, itemId, bills) {
@@ -548,6 +578,8 @@
     numberToIndianWords,
     computePartyLedger,
     getLastSoldPrice,
+    sortSearchAlpha,
+    normalizePhotos,
     normalizeState,
     createEmptyState,
     rowsToCsv,

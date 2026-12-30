@@ -189,24 +189,26 @@
 
   function openSyncHealthModal() {
     const st = DB.getStatus();
+    const pinIssue = /team_pin|invalid.*pin/i.test(String(st.sheetsError || ""));
     openModal(
       "Sync Health & Diagnostics",
       `
         <div class="card" style="background:var(--bg)">
           <div style="margin-bottom:6px"><b>Internet:</b> ${st.online ? "Online" : "Offline (Local-First Safe)"}</div>
           <div style="margin-bottom:6px"><b>Firebase:</b> ${st.firebaseConnected ? "Connected" : esc(st.firebaseError || "Not connected")}${st.userEmail ? " (" + esc(st.userEmail) + ")" : ""}</div>
-          <div style="margin-bottom:6px"><b>Google Sheets:</b> ${st.sheetsConnected ? "Synced" : esc(st.sheetsError || "Not synced yet")}</div>
+          <div style="margin-bottom:6px"><b>Google Sheets:</b> ${st.sheetsConnected ? "Synced" : `<span style="${pinIssue ? "color:var(--accent);font-weight:700" : ""}">${esc(st.sheetsError || "Not synced yet")}</span>`}</div>
+          ${pinIssue ? `<div class="muted" style="margin-bottom:6px">Auto-sync paused to avoid locking the sheet. Check <b>TEAM_PIN</b> in Apps Script → Project Settings → Script Properties and enter the exact same value using <b>Set TEAM_PIN</b>.</div>` : ""}
           <div class="muted">Last sync: ${st.lastSyncAt ? esc(new Date(st.lastSyncAt).toLocaleString("en-IN")) : "Never"}</div>
         </div>
         <div class="row-2">
-          <button id="shRetryBtn" class="btn btn-primary" type="button">Sync Now</button>
-          <button id="shPinBtn" class="btn btn-secondary" type="button">Set TEAM_PIN</button>
+          <button id="shRetryBtn" class="btn ${pinIssue ? "btn-secondary" : "btn-primary"}" type="button">Sync Now</button>
+          <button id="shPinBtn" class="btn ${pinIssue ? "btn-primary" : "btn-secondary"}" type="button">Set TEAM_PIN</button>
         </div>
       `
     );
     $("#shRetryBtn").addEventListener("click", async () => {
       closeModal();
-      const res = await DB.refreshAll();
+      const res = await DB.syncWithSheets({ force: true });
       showToast(res && res.ok ? "Synced!" : (res && res.error) || "Offline / needs login");
     });
     $("#shPinBtn").addEventListener("click", () => {
@@ -482,10 +484,19 @@
     $("#gsPinSaveBtn").addEventListener("click", async () => {
       const pin = $("#gsPinPromptInput").value.trim();
       if (!pin) return showToast("Enter TEAM_PIN");
+      const btn = $("#gsPinSaveBtn");
+      btn.disabled = true;
+      btn.textContent = "Verifying…";
       await DB.saveTeamPinToVault(pin);
-      closeModal();
-      const res = await DB.syncWithSheets();
-      showToast(res.ok ? "Synced & saved for team!" : res.error || "Sync failed");
+      const res = await DB.syncWithSheets({ force: true });
+      if (res && res.ok) {
+        closeModal();
+        showToast("Synced & TEAM_PIN saved for team!");
+      } else {
+        btn.disabled = false;
+        btn.textContent = DB.isAdminUser() ? "Save to Vault & Sync" : "Save & Sync";
+        showToast((res && res.error) || "Invalid TEAM_PIN — check Apps Script Properties.");
+      }
     });
   }
 
@@ -1292,12 +1303,51 @@
             <input id="docHidePrices" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${doc.hidePrices ? "checked" : ""}/>
           </div>` : ""}
 
-          <div class="picker-wrap">
-            <label style="font-size:12px;font-weight:600;color:var(--muted);display:block;margin-bottom:4px">Search & Select Item</label>
-            <input id="docItemSearch" class="input" placeholder="Type item name or SKU…" autocomplete="off" />
-            <div id="docItemDropdown" class="picker-dropdown hidden"></div>
-          </div>
-          <button id="addCustomLineBtn" class="btn btn-secondary btn-sm" style="margin-bottom:9px" type="button">+ Custom Row</button>
+          ${(() => {
+            const addedIds = new Set(doc.items.map((l) => l.itemId).filter(Boolean));
+            const allItems = DB.getState().items || [];
+            // Pick up to 2 recently sold or top catalog items not already in the doc
+            const counts = new Map();
+            (DB.getState().bills || []).slice(0, 30).forEach((b) => {
+              (b.items || []).forEach((li) => {
+                if (li.itemId) counts.set(li.itemId, (counts.get(li.itemId) || 0) + Number(li.qty || 1));
+              });
+            });
+            const quickRows = doc.items.length < 2
+              ? allItems
+                  .filter((it) => !addedIds.has(it.id))
+                  .sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0))
+                  .slice(0, 2)
+              : [];
+            return `
+              <div class="add-items-panel">
+                <div class="add-items-label">
+                  <span>⚡ Add Items</span>
+                  <span style="font-size:11px;font-weight:700;opacity:0.85;text-transform:none;letter-spacing:0">${allItems.length} in catalog</span>
+                </div>
+                <div class="picker-wrap">
+                  <input id="docItemSearch" class="input" placeholder="Search item name or SKU to add…" autocomplete="off" />
+                  <div id="docItemDropdown" class="picker-dropdown hidden"></div>
+                </div>
+                <div class="add-items-actions">
+                  <button id="docNewItemBtn" class="btn btn-primary btn-sm" type="button">+ New Item</button>
+                  <button id="addCustomLineBtn" class="btn btn-secondary btn-sm" type="button">+ Service / One-Off</button>
+                </div>
+                ${quickRows.length ? `
+                  <div class="quick-add-list">
+                    <div class="quick-add-head">Quick Add</div>
+                    ${quickRows.map((it) => `
+                      <button class="quick-add-row" data-quick-add-item="${esc(it.id)}" type="button">
+                        <span class="quick-add-name">${esc(it.name)}</span>
+                        <span class="quick-add-right">
+                          <span class="item-price-red" style="font-weight:800;font-size:12.5px">${fmtMoney(isPur ? (it.purchasePrice || it.price) : it.price)}</span>
+                          <span class="quick-add-plus">+</span>
+                        </span>
+                      </button>
+                    `).join("")}
+                  </div>` : ""}
+              </div>`;
+          })()}
 
           <div>
             ${doc.items.map((l, idx) => `
@@ -1535,6 +1585,59 @@
         doc.items.push({ itemId: null, name: "", qty: 1, unit: "pcs", mrp: 0, price: 0, warranty: "" });
         renderBody();
       });
+
+      const insertCatalogItem = (it) => {
+        if (!it) return;
+        syncFields();
+        const ex = doc.items.find((l) => l.itemId === it.id);
+        if (ex) ex.qty = Number(ex.qty || 0) + 1;
+        else if (isPur) {
+          doc.items.push({
+            itemId: it.id,
+            name: it.name,
+            qty: 1,
+            unit: it.unit || "pcs",
+            mrp: Number(it.mrp || 0),
+            price: Number(it.purchasePrice || 0),
+            sellPrice: "",
+            warranty: it.warranty || "",
+          });
+        } else {
+          let rate = Number(it.price || 0);
+          if (isBill && s.enableLastPriceMemory !== false) {
+            const last = DB.getLastSoldPrice(doc.customerId, doc.customerPhone, it.id, DB.getState().bills);
+            if (last && last.price > 0) {
+              rate = last.price;
+              showToast(`Last sold price applied: ${fmtMoney(last.price)} (${last.billNo})`);
+            }
+          }
+          doc.items.push({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
+        }
+        renderBody();
+      };
+
+      if ($("#docNewItemBtn")) {
+        $("#docNewItemBtn").addEventListener("click", () => {
+          syncFields();
+          openItemEditor(null, (created) => {
+            if (created) {
+              doc.items.push(
+                isPur
+                  ? { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.purchasePrice || 0), sellPrice: Number(created.price || 0) || "", warranty: created.warranty || "" }
+                  : { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.price || 0), warranty: created.warranty || "" }
+              );
+            }
+            renderBody();
+          });
+        });
+      }
+
+      document.querySelectorAll("[data-quick-add-item]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const it = DB.getState().items.find((x) => x.id === btn.dataset.quickAddItem);
+          insertCatalogItem(it);
+        })
+      );
 
       const partyInp = $("#docPartyName");
       const partyDd = $("#docPartyDropdown");
@@ -1798,7 +1901,7 @@
   }
 
   // ---------- Item Editor with Photo & Warranty ----------
-  function openItemEditor(existing) {
+  function openItemEditor(existing, onSaved) {
     const it = existing ? { ...existing } : { id: genId("item"), name: "", sku: "", category: "General", unit: "pcs", mrp: 0, price: 0, stock: 0, lowStock: 5, gstRate: 18, warranty: "", photoUrl: "" };
     const draw = () => {
       openModal(
@@ -1864,7 +1967,7 @@
       $("#saveItemBtn").addEventListener("click", () => {
         const name = $("#itName").value.trim();
         if (!name) return showToast("Item name required.");
-        DB.upsertRecord("items", {
+        const savedRec = {
           ...it,
           name,
           sku: $("#itSku").value.trim(),
@@ -1875,9 +1978,11 @@
           stock: Number($("#itStock").value || 0),
           lowStock: Number($("#itLow").value || 0),
           warranty: $("#itWar").value.trim(),
-        }, `${existing ? "Updated" : "Added"} item ${name}`);
-        closeModal();
+        };
+        DB.upsertRecord("items", savedRec, `${existing ? "Updated" : "Added"} item ${name}`);
         showToast("Item saved!");
+        if (typeof onSaved === "function") onSaved(savedRec);
+        else closeModal();
       });
     };
     draw();

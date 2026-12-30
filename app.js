@@ -1163,7 +1163,7 @@
           hidePrices: false,
           manualTotal: 0,
           photoUrl: "",
-          note: isPur ? "" : s.defaultNote || "",
+          note: isPur ? (s.purchaseNote || "") : isEst ? (s.estimateRegards || "Thank you for inquiring with POPY ELECTRICALS. Looking forward to serving you!") : (s.billRegards || s.defaultNote || ""),
           ...(prefillParty || {}),
         };
 
@@ -1668,60 +1668,59 @@
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, width, height);
 
-      // Navy Header Band + Orange Accent Strip
-      ctx.fillStyle = "#08305a";
+      // Classy Minimal White Executive Header (zero heavy dark ink blocks!)
+      ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, width, 96);
+      ctx.fillStyle = "#08305a";
+      ctx.fillRect(16, 94, width - 32, 2);
       ctx.fillStyle = "#f2650d";
-      ctx.fillRect(0, 96, width, 5);
+      ctx.fillRect(16, 94, 62, 2.5);
 
       if (logoImg) {
-        ctx.fillStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.roundRect(16, 16, 62, 62, 10);
-        ctx.fill();
-        ctx.drawImage(logoImg, 20, 20, 54, 54);
+        ctx.drawImage(logoImg, 16, 16, 62, 62);
       }
 
       const textX = logoImg ? 90 : 18;
       ctx.textAlign = "left";
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = "#08305a";
       ctx.font = "800 18px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.fillText(s.businessName || "POPY ELECTRICALS", textX, 38);
-      ctx.font = "500 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
-      ctx.fillStyle = "#dbeafe";
-      ctx.fillText(String(s.address || "").slice(0, 46), textX, 56);
-      ctx.fillText("Ph: " + (s.phones || []).join(" / "), textX, 72);
-      if (s.gstin) {
+      ctx.font = "500 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#475569";
+      ctx.fillText(String(s.address || "").slice(0, 46), textX, 55);
+      ctx.fillText("Ph: " + (s.phones || []).join(" / "), textX, 70);
+      if (s.gstin || s.businessEmail) {
         ctx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
-        ctx.fillStyle = "#fed7aa";
-        ctx.fillText("GSTIN: " + s.gstin, textX, 86);
+        ctx.fillStyle = "#64748b";
+        ctx.fillText([s.gstin ? "GSTIN: " + s.gstin : "", s.businessEmail || ""].filter(Boolean).join(" · ").slice(0, 48), textX, 84);
       }
 
-      // Doc Meta Strip
-      let y = 122;
-      ctx.fillStyle = "#f1f5f9";
-      ctx.fillRect(0, 101, width, 52);
+      // Doc Meta Strip (clean airy white)
+      let y = 118;
       ctx.textAlign = "left";
-      ctx.fillStyle = "#08305a";
-      ctx.font = "800 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "800 12.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.fillText(`${isEstimate ? "ESTIMATE" : doc.taxEnabled ? "TAX INVOICE" : "CASH BILL"}: ${docNo}`, 16, y);
       ctx.textAlign = "right";
-      ctx.fillStyle = "#334155";
-      ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.fillStyle = "#475569";
+      ctx.font = "600 11.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.fillText(doc.date || "", width - 16, y);
 
-      y += 19;
+      y += 18;
       ctx.textAlign = "left";
       ctx.fillStyle = "#334155";
-      ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.font = "600 11.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.fillText(`To: ${doc.customerName || "Walk-in"}${doc.customerPhone ? " (" + doc.customerPhone + ")" : ""}`, 16, y);
 
-      // Table Header
+      // Minimal Table Header
       y += 22;
-      ctx.fillStyle = "#08305a";
+      ctx.fillStyle = "#f8fafc";
       ctx.fillRect(14, y - 14, width - 28, 24);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(14, y - 14, width - 28, 24);
+      ctx.fillStyle = "#08305a";
+      ctx.font = "700 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.textAlign = "left";
       ctx.fillText("ITEM DESCRIPTION", 22, y + 2);
       ctx.textAlign = "right";
@@ -1780,14 +1779,15 @@
         ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.sgst), width - 20, y); y += 19;
       }
 
-      // Grand Total Box
+      // Clean Minimal Grand Total Line
+      ctx.strokeStyle = "#08305a";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(16, y); ctx.lineTo(width - 16, y); ctx.stroke();
       ctx.fillStyle = "#08305a";
-      ctx.beginPath(); ctx.roundRect(14, y - 6, width - 28, 36, 8); ctx.fill();
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "800 16px system-ui, -apple-system, 'Segoe UI', sans-serif";
-      ctx.textAlign = "left"; ctx.fillText("GRAND TOTAL", 24, y + 18);
-      ctx.fillStyle = "#ffedd5";
-      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.total), width - 24, y + 18);
+      ctx.font = "800 16.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      ctx.textAlign = "left"; ctx.fillText("TOTAL", 20, y + 22);
+      ctx.textAlign = "right"; ctx.fillText(fmtMoney(doc.total), width - 20, y + 22);
+      ctx.beginPath(); ctx.moveTo(16, y + 30); ctx.lineTo(width - 16, y + 30); ctx.stroke();
       y += 42;
 
       // Savings Badge
@@ -1825,13 +1825,14 @@
         y += 24;
       }
 
-      // Bottom Orange Footer Line
-      ctx.fillStyle = "#f2650d";
-      ctx.fillRect(0, height - 28, width, 28);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "700 10.5px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      // Minimal Footer Rule
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(16, height - 30); ctx.lineTo(width - 16, height - 30); ctx.stroke();
+      ctx.fillStyle = "#64748b";
+      ctx.font = "600 10px system-ui, -apple-system, 'Segoe UI', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("Thank you for choosing " + (s.businessName || "POPY ELECTRICALS") + " ⚡", width / 2, height - 10);
+      ctx.fillText(isEstimate ? (s.estimateRegards || "Thank you for inquiring!").slice(0, 62) : (s.billRegards || "Thank you for shopping!").slice(0, 62), width / 2, height - 13);
 
       const dataUrl = canvas.toDataURL("image/png");
       openModal(
@@ -1888,14 +1889,15 @@
         return `Thank you for choosing *${s.businessName}*! ⚡\nRate us on Google: ${s.googleReviewUrl}\n${phonesLine}`;
       }
       if (kind === "receipt") {
-        return `*PAYMENT RECEIPT — ${s.businessName}*\nBill: *${docNo}*\nPaid: *${fmtMoney(doc.paidAmount)}* (${doc.paymentMethod})\nBalance Due: *${fmtMoney(doc.balanceDue)}*\n${doc.note || ""}`;
+        return `*PAYMENT RECEIPT — ${s.businessName}*\nBill: *${docNo}*\nPaid: *${fmtMoney(doc.paidAmount)}* (${doc.paymentMethod})\nBalance Due: *${fmtMoney(doc.balanceDue)}*\n${s.receiptRegards || doc.note || ""}`;
       }
       const lines = (doc.items || []).map((l) =>
         isEstimate && doc.hidePrices
           ? `• ${l.name} — Qty: ${l.qty} ${l.unit || "pcs"}`
           : `• ${l.name} x${l.qty} @${fmtMoney(l.price)}${l.warranty ? ` [${l.warranty}]` : ""}`
       ).join("\n");
-      return `*${isEstimate ? "ESTIMATE" : "INVOICE"} — ${s.businessName}*\n#${docNo} · ${doc.date}\nCustomer: ${doc.customerName || "Walk-in"}\n${lines}\n*Total: ${fmtMoney(doc.total)}*${!isEstimate ? `\nPaid: ${fmtMoney(doc.paidAmount)}\nBalance: *${fmtMoney(doc.balanceDue)}*` : ""}\n${doc.note || s.defaultNote || ""}\nPh: ${phonesLine}`;
+      const docRegards = doc.note || (isEstimate ? s.estimateRegards : s.billRegards) || s.defaultNote || "";
+      return `*${isEstimate ? "ESTIMATE" : "INVOICE"} — ${s.businessName}*\n#${docNo} · ${doc.date}\nCustomer: ${doc.customerName || "Walk-in"}\n${lines}\n*Total: ${fmtMoney(doc.total)}*${!isEstimate ? `\nPaid: ${fmtMoney(doc.paidAmount)}\nBalance: *${fmtMoney(doc.balanceDue)}*` : ""}\n${docRegards}\nPh: ${phonesLine}`;
     };
     const waPhone = normalizePhoneForWa(doc.customerPhone);
     openModal(
@@ -2088,7 +2090,12 @@
           <div><div style="font-weight:700;font-size:13px">Default GST On</div></div>
           <div style="display:flex;align-items:center;gap:8px"><input id="setGstRate" class="input" style="width:64px;min-height:35px" type="number" value="${s.gstRate || 18}"/><input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/></div>
         </div>
-        <div class="field"><label>Default Note / Regards</label><textarea id="setNote" class="textarea">${esc(s.defaultNote || "")}</textarea></div>
+        <div class="field"><label>Business Email</label><input id="setBizEmail" class="input" type="email" value="${esc(s.businessEmail || "")}" /></div>
+        <div class="field"><label>Website / Instagram (optional)</label><input id="setBizWeb" class="input" value="${esc(s.businessWebsite || "")}" /></div>
+        <div class="field"><label>Bill Regards (Sale Invoices)</label><textarea id="setBillReg" class="textarea">${esc(s.billRegards || s.defaultNote || "")}</textarea></div>
+        <div class="field"><label>Estimate Regards (Inquiries)</label><textarea id="setEstReg" class="textarea">${esc(s.estimateRegards || "Thank you for inquiring with POPY ELECTRICALS. Looking forward to serving you!")}</textarea></div>
+        <div class="field"><label>Payment Receipt Regards</label><textarea id="setRecReg" class="textarea">${esc(s.receiptRegards || "Thank you for your payment! Received with thanks.")}</textarea></div>
+        <div class="field"><label>Purchase Bill Default Note</label><textarea id="setPurNote" class="textarea">${esc(s.purchaseNote || "")}</textarea></div>
         <div class="field"><label>GSTIN (optional — shown on A4 & HD Receipt)</label><input id="setGstin" class="input" placeholder="e.g. 32ABCDE1234F1Z5" value="${esc(s.gstin || "")}" /></div>
         <div class="field"><label>Invoice Terms & Conditions</label><textarea id="setTerms" class="textarea">${esc(s.termsText || "")}</textarea></div>
         <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
@@ -2162,7 +2169,13 @@
         purchasePrefix: $("#setPurPfx").value.trim() || "PUR",
         taxEnabled: $("#setTaxOn").checked,
         gstRate: Number($("#setGstRate").value || 18),
-        defaultNote: $("#setNote").value,
+        defaultNote: $("#setBillReg").value,
+        billRegards: $("#setBillReg").value,
+        estimateRegards: $("#setEstReg").value,
+        receiptRegards: $("#setRecReg").value,
+        purchaseNote: $("#setPurNote").value,
+        businessEmail: $("#setBizEmail").value.trim(),
+        businessWebsite: $("#setBizWeb").value.trim(),
         gstin: $("#setGstin").value.trim().toUpperCase(),
         termsText: $("#setTerms").value.trim(),
         enableCreditLimitWarning: $("#togCredit").checked,

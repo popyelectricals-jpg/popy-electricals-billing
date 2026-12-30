@@ -275,3 +275,48 @@ button { cursor: pointer; border: none; background: none; }
 .kpi-card.clickable { cursor: pointer; }
 .kpi-card.clickable:active { transform: scale(0.98); border-color: var(--accent); }
 button.status-pill { cursor: pointer; }
+
+/* v5 Pro A4 Invoice Print Styling */
+@media print {
+  #printArea { padding: 14px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #0f172a; }
+  .inv-shell { border: 1.5px solid #08305a; border-radius: 6px; overflow: hidden; }
+  .inv-banner {
+    background: #08305a !important; color: #fff !important;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 4px solid #f2650d;
+  }
+  .inv-banner-left { display: flex; align-items: center; gap: 12px; }
+  .inv-logo { width: 64px; height: 64px; background: #fff; padding: 4px; border-radius: 8px; object-fit: contain; }
+  .inv-brand { font-size: 20px; font-weight: 800; letter-spacing: 0.4px; margin: 0; }
+  .inv-addr { font-size: 11px; color: #e2e8f0; margin-top: 2px; }
+  .inv-badge {
+    background: #f2650d !important; color: #fff !important;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    padding: 6px 12px; border-radius: 5px; font-size: 12px; font-weight: 800; letter-spacing: 0.6px;
+  }
+  .inv-meta-grid { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #cbd5e1; }
+  .inv-meta-box { padding: 10px 14px; font-size: 12px; line-height: 1.55; }
+  .inv-meta-box:first-child { border-right: 1px solid #cbd5e1; }
+  .inv-meta-title { font-size: 10px; font-weight: 800; text-transform: uppercase; color: #64748b; letter-spacing: 0.5px; margin-bottom: 3px; }
+  .inv-table { width: 100%; border-collapse: collapse; margin: 0 !important; font-size: 12px; }
+  .inv-table th {
+    background: #f1f5f9 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    border: 1px solid #cbd5e1; padding: 7px 8px; font-weight: 800; color: #08305a;
+  }
+  .inv-table td { border: 1px solid #cbd5e1; padding: 7px 8px; }
+  .inv-table tr:nth-child(even) td { background: #f8fafc !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .inv-bottom { display: grid; grid-template-columns: 1.25fr 1fr; border-top: 1.5px solid #08305a; }
+  .inv-words { padding: 12px 14px; font-size: 11.5px; border-right: 1px solid #cbd5e1; }
+  .inv-totals { padding: 10px 14px; font-size: 12px; }
+  .inv-trow { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .inv-trow.grand { font-size: 16px; font-weight: 800; color: #08305a; border-top: 1.5px solid #08305a; padding-top: 6px; margin-top: 6px; }
+  .inv-save {
+    background: #dcfce7 !important; color: #166534 !important;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    font-weight: 700; padding: 4px 8px; border-radius: 4px; display: inline-block; margin-top: 6px; font-size: 11px;
+  }
+  .inv-foot { display: flex; justify-content: space-between; align-items: flex-end; padding: 14px 16px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #475569; }
+  .inv-sign { text-align: center; min-width: 150px; }
+  .inv-sign-line { border-top: 1px solid #0f172a; margin-top: 32px; padding-top: 4px; font-weight: 700; color: #0f172a; }
+}

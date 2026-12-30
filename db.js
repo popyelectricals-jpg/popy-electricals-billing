@@ -11,7 +11,7 @@
   const GS_PIN_KEY = "popy_electricals_gs_pin_v1";
   const LOCAL_PIN_HASH_KEY = "popy_electricals_device_pin_hash_v1";
   const LOCKOUT_KEY = "popy_electricals_lockout_v1";
-  const COLLECTIONS = ["bills", "estimates", "purchases", "items", "expenses"];
+  const COLLECTIONS = ["bills", "estimates", "purchases", "items", "expenses", "suppliers", "customers", "payments"];
 
   function parseTs(val) {
     if (!val) return 0;
@@ -283,6 +283,12 @@
       defaultNote: b.defaultNote || "Thank you for shopping with POPY ELECTRICALS. Regards!",
       gstin: "",
       termsText: "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.",
+      // v6 Feature Toggles (all switchable anytime in Settings!)
+      enableCreditLimitWarning: true,
+      enableLastPriceMemory: true,
+      enableCommissionTracker: true,
+      enableStatementShare: true,
+      enablePaymentReceipt: true,
       taxEnabled: Boolean(t.enabled),
       gstRate: Number(t.gstRate || 18),
       upiId: p.upiId || "",
@@ -299,8 +305,11 @@
       purchases: [],
       items: [],
       expenses: [],
+      suppliers: [],
+      customers: [],
+      payments: [],
       auditLog: [],
-      deletedIds: { bills: {}, estimates: {}, purchases: {}, items: {}, expenses: {} },
+      deletedIds: { bills: {}, estimates: {}, purchases: {}, items: {}, expenses: {}, suppliers: {}, customers: {}, payments: {} },
       settings: defaultSettingsFromConfig(cfg),
       lastSyncAt: null,
     };
@@ -316,6 +325,9 @@
       purchases: Array.isArray(raw.purchases) ? raw.purchases : [],
       items: Array.isArray(raw.items) ? raw.items : [],
       expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
+      suppliers: Array.isArray(raw.suppliers) ? raw.suppliers : [],
+      customers: Array.isArray(raw.customers) ? raw.customers : [],
+      payments: Array.isArray(raw.payments) ? raw.payments : [],
       auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
       deletedIds: {
         bills: del.bills && typeof del.bills === "object" ? del.bills : {},
@@ -323,6 +335,9 @@
         purchases: del.purchases && typeof del.purchases === "object" ? del.purchases : {},
         items: del.items && typeof del.items === "object" ? del.items : {},
         expenses: del.expenses && typeof del.expenses === "object" ? del.expenses : {},
+        suppliers: del.suppliers && typeof del.suppliers === "object" ? del.suppliers : {},
+        customers: del.customers && typeof del.customers === "object" ? del.customers : {},
+        payments: del.payments && typeof del.payments === "object" ? del.payments : {},
       },
       settings: {
         ...base.settings,
@@ -330,6 +345,149 @@
       },
       lastSyncAt: raw.lastSyncAt || null,
     };
+  }
+
+  /**
+   * Compute full chronological running ledger for a Supplier or Buyer (Customer).
+   * Matches by stable partyId first, falling back to normalized 10-digit phone or exact name.
+   */
+  function computePartyLedger(party, partyType, appState) {
+    const isSup = partyType === "supplier";
+    const st = appState || {};
+    const phoneDigits = (p) => {
+      const d = String(p || "").replace(/\D/g, "");
+      return d.length >= 10 ? d.slice(-10) : "";
+    };
+    const pId = party && party.id ? String(party.id) : "";
+    const pPhone = phoneDigits(party && party.phone);
+    const pName = String((party && party.name) || "").trim().toLowerCase();
+
+    const matchesDoc = (doc, idField, nameField, phoneField) => {
+      if (!doc || doc.status === "Cancelled") return false;
+      if (pId && doc[idField] && String(doc[idField]) === pId) return true;
+      const dPhone = phoneDigits(doc[phoneField]);
+      if (pPhone && dPhone && pPhone === dPhone) return true;
+      if (!doc[idField] && !dPhone && pName && String(doc[nameField] || "").trim().toLowerCase() === pName) return true;
+      return false;
+    };
+
+    const docs = (isSup ? st.purchases : st.bills) || [];
+    const matchedDocs = docs.filter((d) =>
+      matchesDoc(d, isSup ? "supplierId" : "customerId", isSup ? "supplierName" : "customerName", isSup ? "supplierPhone" : "customerPhone")
+    );
+
+    const standalonePays = (st.payments || []).filter((pay) => {
+      if (!pay || pay.partyType !== partyType) return false;
+      if (pId && pay.partyId && String(pay.partyId) === pId) return true;
+      if (!pay.partyId && pName && String(pay.partyName || "").trim().toLowerCase() === pName) return true;
+      return false;
+    });
+
+    const events = [];
+    const opening = Number((party && party.openingBalance) || 0);
+    if (opening > 0) {
+      events.push({
+        kind: "opening",
+        date: "0000-00-00",
+        sortTs: 0,
+        title: "Opening Balance",
+        debit: opening,
+        credit: 0,
+        ref: null,
+      });
+    }
+
+    let totalBilled = opening;
+    let totalPaid = 0;
+    let totalCommission = 0;
+
+    matchedDocs.forEach((doc) => {
+      const no = isSup ? doc.purchaseNo : doc.billNo;
+      const amt = Number(doc.total || 0);
+      totalBilled += amt;
+      totalCommission += Number(doc.commissionAmount || 0);
+      events.push({
+        kind: isSup ? "purchase" : "bill",
+        date: String(doc.date || ""),
+        sortTs: parseTs(doc.date || doc.updatedAt),
+        title: `${isSup ? "Purchase" : "Bill"} #${no}`,
+        debit: amt,
+        credit: 0,
+        doc,
+      });
+      const billPaid = Number(doc.paidAmount || 0);
+      if (billPaid > 0) {
+        totalPaid += billPaid;
+        events.push({
+          kind: "bill_payment",
+          date: String(doc.date || ""),
+          sortTs: parseTs(doc.date || doc.updatedAt) + 1,
+          title: `Paid on #${no} (${doc.paymentMethod || "Cash"})`,
+          debit: 0,
+          credit: billPaid,
+          doc,
+        });
+      }
+    });
+
+    standalonePays.forEach((pay) => {
+      const amt = Number(pay.amount || 0);
+      totalPaid += amt;
+      events.push({
+        kind: "payment",
+        date: String(pay.date || ""),
+        sortTs: parseTs(pay.date || pay.updatedAt) + 2,
+        title: `Payment (${pay.method || "Cash"})${pay.reference ? " · Ref: " + pay.reference : ""}`,
+        debit: 0,
+        credit: amt,
+        payment: pay,
+      });
+    });
+
+    events.sort((a, b) => a.sortTs - b.sortTs);
+    let running = 0;
+    const timeline = events.map((ev) => {
+      running = Math.round((running + ev.debit - ev.credit) * 100) / 100;
+      return { ...ev, runningBalance: running };
+    });
+
+    return {
+      openingBalance: opening,
+      totalBilled: Math.round(totalBilled * 100) / 100,
+      totalPaid: Math.round(totalPaid * 100) / 100,
+      totalCommission: Math.round(totalCommission * 100) / 100,
+      balanceDue: Math.round((totalBilled - totalPaid) * 100) / 100,
+      docCount: matchedDocs.length,
+      paymentCount: standalonePays.length,
+      timeline,
+    };
+  }
+
+  /**
+   * Look up the last rate sold to a repeat customer/electrician/contractor for an item.
+   */
+  function getLastSoldPrice(customerId, customerPhone, itemId, bills) {
+    if (!itemId || (!customerId && !customerPhone)) return null;
+    const phoneDigits = (p) => {
+      const d = String(p || "").replace(/\D/g, "");
+      return d.length >= 10 ? d.slice(-10) : "";
+    };
+    const pPhone = phoneDigits(customerPhone);
+    const sorted = (Array.isArray(bills) ? bills : [])
+      .filter((b) => b && b.status !== "Cancelled")
+      .slice()
+      .sort((a, b) => parseTs(b.date || b.updatedAt) - parseTs(a.date || a.updatedAt));
+
+    for (const b of sorted) {
+      const idMatch = customerId && b.customerId && String(b.customerId) === String(customerId);
+      const phMatch = pPhone && phoneDigits(b.customerPhone) === pPhone;
+      if (!idMatch && !phMatch) continue;
+      const line = (b.items || []).find((l) => l && l.itemId === itemId && Number(l.price || 0) > 0);
+      if (line) {
+        return { price: Number(line.price), date: String(b.date || ""), billNo: String(b.billNo || "") };
+      }
+    }
+    return null;
   }
 
   function mergeStates(localState, remoteState, cfg) {
@@ -382,6 +540,8 @@
     applyStockDeltas,
     rankLowStockItems,
     numberToIndianWords,
+    computePartyLedger,
+    getLastSoldPrice,
     normalizeState,
     createEmptyState,
     rowsToCsv,
@@ -796,6 +956,9 @@
             purchases: state.purchases.map((p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) })),
             items: state.items,
             expenses: state.expenses,
+            suppliers: state.suppliers,
+            customers: state.customers,
+            payments: state.payments,
             auditLog: state.auditLog.slice(0, 200),
             deletedIds: state.deletedIds,
             settings: state.settings,
@@ -814,6 +977,9 @@
           purchases: (data.purchases && data.purchases.records) || [],
           items: ((data.items && data.items.records) || []).map(normalizeItemRecord),
           expenses: (data.expenses && data.expenses.records) || [],
+          suppliers: (data.suppliers && data.suppliers.records) || [],
+          customers: (data.customers && data.customers.records) || [],
+          payments: (data.payments && data.payments.records) || [],
           auditLog: (data.auditLog && data.auditLog.records) || [],
           deletedIds: {
             bills: (data.bills && data.bills.deletedIds) || {},
@@ -821,6 +987,9 @@
             purchases: (data.purchases && data.purchases.deletedIds) || {},
             items: (data.items && data.items.deletedIds) || {},
             expenses: (data.expenses && data.expenses.deletedIds) || {},
+            suppliers: (data.suppliers && data.suppliers.deletedIds) || {},
+            customers: (data.customers && data.customers.deletedIds) || {},
+            payments: (data.payments && data.payments.deletedIds) || {},
           },
           settings: data.settings || null,
         };
@@ -1152,6 +1321,18 @@
     return rowsToCsv(["date", "category", "title", "amount", "paymentMethod", "note"], state.expenses);
   }
 
+  function exportSuppliersCsv() {
+    return rowsToCsv(["name", "phone", "gstin", "address", "category", "openingBalance", "creditLimit", "photoUrl", "note"], state.suppliers);
+  }
+
+  function exportCustomersCsv() {
+    return rowsToCsv(["name", "phone", "type", "gstin", "address", "openingBalance", "creditLimit", "photoUrl", "note"], state.customers);
+  }
+
+  function exportPaymentsCsv() {
+    return rowsToCsv(["date", "partyType", "partyName", "amount", "method", "reference", "photoUrl", "note"], state.payments);
+  }
+
   window.addEventListener("online", () => {
     syncStatus.online = true;
     notify();
@@ -1210,6 +1391,9 @@
     exportPurchasesCsv,
     exportItemsCsv,
     exportExpensesCsv,
+    exportSuppliersCsv,
+    exportCustomersCsv,
+    exportPaymentsCsv,
     sha256Hex,
   };
 })(typeof window !== "undefined" ? window : globalThis);

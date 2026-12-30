@@ -125,7 +125,12 @@
       const id = String(rec.id);
       const ts = parseTs(rec.updatedAt || rec.createdAt);
       const prev = byId.get(id);
-      if (!prev || ts > prev._ts) byId.set(id, { ...rec, id, _ts: ts });
+      if (!prev || ts > prev._ts) {
+        byId.set(id, { ...rec, id, _ts: ts });
+      } else if (ts === prev._ts) {
+        const score = (o) => Object.keys(o).reduce((n, k) => n + (k !== "_ts" && o[k] !== "" && o[k] !== null && o[k] !== undefined ? 1 : 0), 0);
+        if (score(rec) > score(prev)) byId.set(id, { ...prev, ...rec, id, _ts: ts });
+      }
     };
     (Array.isArray(localList) ? localList : []).forEach(consider);
     (Array.isArray(remoteList) ? remoteList : []).forEach(consider);
@@ -874,7 +879,7 @@
       const nextFifo = Math.max(0, Math.round((Number(doc.allocatedFromPayments || 0) - take) * 100) / 100);
       const nextFifoCash = meth === "Cash" ? Math.max(0, Math.round((Number(doc.fifoCash || 0) - take) * 100) / 100) : Number(doc.fifoCash || 0);
       const nextFifoUpi = meth === "UPI" ? Math.max(0, Math.round((Number(doc.fifoUpi || 0) - take) * 100) / 100) : Number(doc.fifoUpi || 0);
-      const nextMethod = nextCash > 0 && nextUpi > 0 ? "Split" : nextUpi > 0 ? "UPI" : nextCash > 0 ? "Cash" : (nextPaid > 0 ? "Cash" : "Unpaid");
+      const nextMethod = nextCash > 0 && nextUpi > 0 ? "Split" : nextUpi > 0 ? "UPI" : nextCash > 0 ? "Cash" : (nextPaid > 0 ? (doc.paymentMethod && doc.paymentMethod !== "Cash" && doc.paymentMethod !== "UPI" ? doc.paymentMethod : "Bank") : "Unpaid");
 
       updatedDocs.push({
         ...doc,
@@ -1154,6 +1159,7 @@
     if (!window.firebase || !cfg.firebase || !cfg.firebase.apiKey) {
       syncStatus.authReady = true;
       syncStatus.firebaseError = "Firebase SDK or config missing";
+      if (authChangeHandler) authChangeHandler(null);
       return false;
     }
     try {
@@ -1179,6 +1185,7 @@
     } catch (e) {
       syncStatus.authReady = true;
       syncStatus.firebaseError = String(e.message || e);
+      if (authChangeHandler) authChangeHandler(null);
       return false;
     }
   }
@@ -1242,7 +1249,7 @@
           const remoteDel = {};
           snap.forEach((doc) => {
             const d = doc.data() || {};
-            if (d._deleted) remoteDel[doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
+            if (d._deleted) remoteDel[doc.id] = { deletedAt: d.deletedAt || d.updatedAt || "1970-01-01T00:00:01.000Z" };
             else remoteRecs.push({ ...d, id: doc.id });
           });
           const normalizedRemote = col === "items" ? remoteRecs.map(normalizeItemRecord) : remoteRecs;
@@ -1480,6 +1487,21 @@
           settings: data.settings || null,
         };
         const merged = mergeStates(state, remoteState, cfg);
+        // Bidirectional Sheets -> Firestore: push any new/newer Sheet-originated records up to Firestore!
+        if (fbDb && fbAuth && fbAuth.currentUser) {
+          COLLECTIONS.forEach((col) => {
+            const localById = new Map((state[col] || []).map((r) => [String(r.id), r]));
+            (remoteState[col] || []).forEach((rr) => {
+              if (!rr || !rr.id) return;
+              const lr = localById.get(String(rr.id));
+              const rTs = parseTs(rr.updatedAt);
+              const lTs = lr ? parseTs(lr.updatedAt) : -1;
+              if (!lr || rTs > lTs) {
+                pushRecordToFirestore(col, rr);
+              }
+            });
+          });
+        }
         syncStatus.sheetsConnected = true;
         syncStatus.sheetsError = "";
         syncStatus.lastSyncAt = merged.lastSyncAt;
@@ -1575,8 +1597,8 @@
             const snap = await fbDb.collection(col).get({ source: "server" });
             snap.forEach((doc) => {
               const d = doc.data() || {};
-              if (d._deleted) remote.deletedIds[col][doc.id] = { deletedAt: d.deletedAt || d.updatedAt || nowIso() };
-              else remote[col].push({ ...d, id: doc.id });
+              if (d._deleted) remote.deletedIds[col][doc.id] = { deletedAt: d.deletedAt || d.updatedAt || "1970-01-01T00:00:01.000Z" };
+              else remote[col].push(col === "items" ? normalizeItemRecord({ ...d, id: doc.id }) : { ...d, id: doc.id });
             });
           })
         );
@@ -1891,6 +1913,13 @@
     syncStatus.online = true;
     notify();
     refreshAll({ silentIfNoPin: true });
+  });
+  window.addEventListener("pagehide", () => {
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+      syncWithSheets({ silentIfNoPin: true });
+    }
   });
   window.addEventListener("offline", () => {
     syncStatus.online = false;

@@ -42,7 +42,7 @@ const TAB_DEFS = {
       "id", "purchaseNo", "supplierBillNo", "date", "supplierId", "supplierName",
       "supplierPhone", "supplierAddress", "supplierGstin",
       "itemsSummary", "itemsJson", "subtotal",
-      "discountType", "discountValue", "discountAmount", "taxEnabled",
+      "discountType", "discountValue", "discountAmount", "taxEnabled", "taxMode",
       "gstRate", "cgst", "sgst", "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
       "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
@@ -67,7 +67,7 @@ const TAB_DEFS = {
   },
   Items: {
     headers: [
-      "id", "name", "sku", "category", "unit", "mrp", "price",
+      "id", "name", "sku", "category", "unit", "mrp", "purchasePrice", "price",
       "stock", "lowStock", "gstRate", "taxMode", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },
@@ -86,7 +86,7 @@ const TAB_DEFS = {
 
 const NUMERIC_FIELDS = [
   "subtotal", "discountValue", "discountAmount", "gstRate", "cgst", "sgst",
-  "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue", "mrp", "price", "stock", "lowStock",
+  "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue", "mrp", "purchasePrice", "price", "stock", "lowStock",
   "amount", "allocatedAmount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
 ];
 

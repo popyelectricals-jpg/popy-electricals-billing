@@ -656,3 +656,101 @@ button.status-pill { cursor: pointer; }
     margin-bottom: 2px !important;
   }
 }
+
+/* v16 Bright Uncluttered Add Items Panel */
+.add-items-panel {
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border: 2px solid var(--accent);
+  border-radius: 14px;
+  padding: 11px;
+  margin-bottom: 12px;
+}
+.add-items-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+.add-items-panel .picker-wrap {
+  margin-bottom: 0;
+}
+.add-items-panel #docItemSearch {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--surface);
+  font-weight: 600;
+}
+.add-items-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.add-items-actions .btn {
+  min-height: 40px;
+  font-size: 13px;
+  font-weight: 800;
+  justify-content: center;
+}
+.quick-add-list {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--accent) 35%, var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quick-add-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.quick-add-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 10px;
+  color: var(--text);
+  cursor: pointer;
+}
+.quick-add-row:hover {
+  border-color: var(--accent);
+}
+.quick-add-name {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-add-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.quick-add-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+}

@@ -496,4 +496,70 @@ test("37. computeFinancialSummary exposes bankChequeCollected bucket", () => {
   assert.strictEqual(fin.bankChequeCollected, 750);
 });
 
+test("38. mergeRecords prefers richer record when updatedAt timestamps tie (never drops phone)", () => {
+  const a = [{ id: "c1", name: "Raju", phone: "", updatedAt: "2026-12-30T10:00:00.000Z" }];
+  const b = [{ id: "c1", name: "Raju", phone: "9495154291", address: "TVM", updatedAt: "2026-12-30T10:00:00.000Z" }];
+  const res1 = db.mergeRecords(a, b, {}, {});
+  assert.strictEqual(res1.records[0].phone, "9495154291");
+  const res2 = db.mergeRecords(b, a, {}, {});
+  assert.strictEqual(res2.records[0].phone, "9495154291");
+});
+
+test("39. reversePaymentFromDocs preserves residual Bank/Cheque method instead of turning it into Cash", () => {
+  const state = db.normalizeState({
+    bills: [{ id: "b1", billNo: "PE-001", date: "2026-12-30", total: 1000, paidAmount: 800, cashPaid: 0, upiPaid: 0, allocatedFromPayments: 800, balanceDue: 200, paymentMethod: "Cheque", status: "Active" }],
+  });
+  const pay = { id: "p1", partyType: "customer", method: "Cheque", allocations: [{ docId: "b1", amount: 300, method: "Cheque" }] };
+  const rev = db.reversePaymentFromDocs(pay, state);
+  assert.strictEqual(rev.updatedDocs[0].paidAmount, 500);
+  assert.strictEqual(rev.updatedDocs[0].paymentMethod, "Cheque");
+});
+
+test("40. Code.gs supports header aliases, obj.phone in hasData, and plain-text phone safety", () => {
+  const fs = require("fs");
+  const code = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(code.includes("HEADER_ALIASES"));
+  assert.ok(code.includes("|| obj.phone"));
+  assert.ok(code.includes("PHONE_FIELDS.indexOf(h) !== -1"));
+  assert.ok(code.includes('h === "hidePrices"'));
+});
+
+test("41. Code.gs includes Items dual-unit headers & Expenses photo headers", () => {
+  const fs = require("fs");
+  const code = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(code.includes('"subUnit", "packSize", "subPrice"'));
+  assert.ok(code.includes('"photoUrl", "photoUrlsJson"'));
+});
+
+test("42. Code.gs mergeTab does not silently tombstone blank-updatedAt rows (exTs > 0 guard)", () => {
+  const fs = require("fs");
+  const code = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(code.includes("if (exTs > 0 && delTs > exTs)"));
+});
+
+test("43. db.js pushes Sheet-originated records up to Firestore & uses safe _deleted fallback ts", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../db.js"), "utf8");
+  assert.ok(src.includes("if (!lr || rTs > lTs)"));
+  assert.ok(src.includes('"1970-01-01T00:00:01.000Z"'));
+  assert.ok(src.includes('window.addEventListener("pagehide"'));
+});
+
+test("44. crm.js syncs DOM fields before draw() & guards savePartyBtn against double-save", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../crm.js"), "utf8");
+  assert.ok(src.includes("syncPartyFields();"));
+  assert.ok(src.includes("syncPayFields();"));
+  assert.ok(src.includes("let partySaving = false;"));
+});
+
+test("45. app.js fixes boot gate freeze, refreshAll force, confirmClose reset, and dup FIFO strip", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes("if (unlockedSession && !needsCloudLogin && hasPin && lock.remainingSeconds <= 0)"));
+  assert.ok(src.includes("DB.refreshAll({ force: true })"));
+  assert.ok(src.includes("copy.allocatedFromPayments = 0; copy.fifoCash = 0; copy.fifoUpi = 0;"));
+  assert.ok(src.includes("setTimeout(() => URL.revokeObjectURL(url), 1000);"));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

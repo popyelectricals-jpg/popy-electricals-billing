@@ -96,6 +96,19 @@ const ROOT_PHOTO_FOLDER = "POPY ELECTRICALS Photos";
 const ALLOWED_IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"];
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
 
+/**
+ * Run this function ONCE inside Apps Script editor (select `authorizeDrive` -> Run -> Allow)
+ * to grant Google Drive permission for uploading item, bill, purchase & cheque photos.
+ */
+function authorizeDrive() {
+  const root = getOrCreateFolder(null, ROOT_PHOTO_FOLDER);
+  ["Items", "Sale Bills", "Purchase Bills", "Payments", "Suppliers", "Customers"].forEach(function (name) {
+    getOrCreateFolder(root, name);
+  });
+  Logger.log("Google Drive authorized! Folders ready under: " + root.getName());
+  return "OK: Drive authorized (" + root.getId() + ")";
+}
+
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }

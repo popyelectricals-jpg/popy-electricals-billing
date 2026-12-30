@@ -674,6 +674,33 @@ button.status-pill { cursor: pointer; }
   }
 }
 
+/* v21 Visual PIN Mask (prevents Chrome "Save password?" popup) + Wide Desktop Editor */
+.pin-mask {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+@media (min-width: 900px) {
+  .modal-sheet {
+    max-width: 1020px !important;
+    width: 94vw !important;
+    padding: 20px 26px 28px !important;
+  }
+  .modal-sheet .line-card {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.8fr) minmax(260px, 1.4fr);
+    gap: 10px 14px;
+    align-items: end;
+    padding: 10px 12px;
+  }
+  .modal-sheet .line-card .line-head {
+    margin-bottom: 0;
+  }
+  .modal-sheet .line-card > div:nth-child(n+3) {
+    grid-column: 1 / -1;
+    margin-top: 2px !important;
+  }
+}
+
 /* v16 Bright Uncluttered Add Items Panel */
 .add-items-panel {
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));

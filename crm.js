@@ -271,7 +271,7 @@
         `
           <div class="card" style="background:var(--bg);margin-bottom:10px">
             <div class="muted">Current Balance ${partyType === "supplier" ? "to Pay" : "Due"}</div>
-            <div style="font-size:22px;font-weight:800;color:#fbbf24">${fmtMoney(ledger.balanceDue)}</div>
+            <div style="font-size:22px;font-weight:800;color:var(--warn)">${fmtMoney(ledger.balanceDue)}</div>
           </div>
           <div class="photo-bar" style="flex-direction:column;align-items:stretch">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
@@ -340,16 +340,32 @@
         };
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
 
+        // If editing an existing payment, reverse its old allocations FIRST so we never double-count!
+        const liveState = DB.getState();
+        const rev = existingPayment
+          ? DB.reversePaymentFromDocs(existingPayment, liveState)
+          : { col: partyType === "supplier" ? "purchases" : "bills", updatedDocs: [] };
+        const tempDocs = (liveState[rev.col] || []).map((d) => {
+          const hit = rev.updatedDocs.find((u) => u.id === d.id);
+          return hit || d;
+        });
+        const tempState = { ...liveState, [rev.col]: tempDocs };
+
         // FIFO: allocate oldest-first across unpaid Bills (or Purchases) with zero double-counting!
-        const alloc = DB.allocatePaymentToDocs(party, partyType, basePay, DB.getState());
+        const alloc = DB.allocatePaymentToDocs(party, partyType, basePay, tempState);
         const saved = {
           ...basePay,
           allocatedAmount: alloc.allocatedAmount,
           allocations: alloc.allocations,
         };
-        DB.upsertRecord("payments", saved, `${partyType === "supplier" ? "Paid" : "Received"} ${fmtMoney(amt)} — ${party.name} (${saved.method})${alloc.allocations.length ? ` → ${alloc.allocations.length} bill(s)` : ""}`);
-        if (alloc.updatedDocs.length) {
-          DB.batchUpsertRecords(alloc.col, alloc.updatedDocs, `Applied FIFO payment to ${alloc.allocations.map((a) => a.docNo).join(", ")}`);
+        const mergedDocsMap = new Map();
+        rev.updatedDocs.forEach((d) => mergedDocsMap.set(d.id, d));
+        alloc.updatedDocs.forEach((d) => mergedDocsMap.set(d.id, d));
+        const finalDocs = Array.from(mergedDocsMap.values());
+
+        DB.upsertRecord("payments", saved, `${existingPayment ? "Edited" : partyType === "supplier" ? "Paid" : "Received"} ${fmtMoney(amt)} — ${party.name} (${saved.method})${alloc.allocations.length ? ` → ${alloc.allocations.length} bill(s)` : ""}`);
+        if (finalDocs.length) {
+          DB.batchUpsertRecords(alloc.col, finalDocs, `${existingPayment ? "Re-applied" : "Applied"} FIFO payment to ${alloc.allocations.map((a) => a.docNo).join(", ") || "docs"}`);
         }
         if (ctx.refresh) ctx.refresh();
         const s = DB.getState().settings || {};
@@ -453,8 +469,8 @@
       `
         <div class="summary-row" style="margin-bottom:10px">
           <div class="mini-stat"><div class="lbl">Total ${isSup ? "Bought" : "Billed"}</div><div class="val">${fmtMoney(ledger.totalBilled)}</div></div>
-          <div class="mini-stat"><div class="lbl">Total Paid</div><div class="val" style="color:#4ade80">${fmtMoney(ledger.totalPaid)}</div></div>
-          <div class="mini-stat"><div class="lbl">Balance</div><div class="val" style="color:${ledger.balanceDue > 0 ? "#fbbf24" : "#4ade80"}">${fmtMoney(ledger.balanceDue)}</div></div>
+          <div class="mini-stat"><div class="lbl">Total Paid</div><div class="val" style="color:var(--ok)">${fmtMoney(ledger.totalPaid)}</div></div>
+          <div class="mini-stat"><div class="lbl">Balance</div><div class="val" style="color:${ledger.balanceDue > 0 ? "var(--warn)" : "var(--ok)"}">${fmtMoney(ledger.balanceDue)}</div></div>
         </div>
         ${ledger.totalCommission > 0 && s.enableCommissionTracker !== false ? `<div class="badge info" style="margin-bottom:8px">Total Referral Commission: ${fmtMoney(ledger.totalCommission)}</div>` : ""}
         ${party.note ? `<div class="muted" style="margin-bottom:8px">📝 ${esc(party.note)}</div>` : ""}
@@ -552,7 +568,11 @@
     document.querySelectorAll("[data-pl-del-pay]").forEach((btn) =>
       btn.addEventListener("click", () => {
         const found = (DB.getState().payments || []).find((x) => x.id === btn.dataset.plDelPay);
-        if (!found || !confirm(`Delete payment of ${fmtMoney(found.amount)}?`)) return;
+        if (!found || !confirm(`Delete payment of ${fmtMoney(found.amount)}? Affected bills will revert to due.`)) return;
+        const rev = DB.reversePaymentFromDocs(found, DB.getState());
+        if (rev.updatedDocs.length) {
+          DB.batchUpsertRecords(rev.col, rev.updatedDocs, `Reverted payment ${fmtMoney(found.amount)} on ${rev.updatedDocs.length} doc(s)`);
+        }
         DB.deleteRecord("payments", found.id, `Deleted payment ${fmtMoney(found.amount)} (${party.name})`);
         if (ctx.refresh) ctx.refresh();
         openPartyLedgerModal(party, partyType, ctx);

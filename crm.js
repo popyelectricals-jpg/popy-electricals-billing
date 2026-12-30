@@ -94,6 +94,7 @@
           </div>
           <div class="field"><label>Notes (additional details)</label><textarea id="pNote" class="textarea" placeholder="Payment terms, contact person, etc.">${esc(party.note || "")}</textarea></div>
           <button id="savePartyBtn" class="btn btn-primary" style="width:100%" type="button">Save ${isSup ? "Supplier" : "Buyer"}</button>
+          ${existing ? `<button id="deletePartyBtn" class="btn btn-danger btn-sm" style="width:100%;margin-top:8px" type="button">Delete ${isSup ? "Supplier" : "Buyer"} (only if zero bills)</button>` : ""}
         `
       );
 
@@ -120,6 +121,21 @@
         draw();
       }));
       document.querySelectorAll("[data-p-zoom]").forEach((img) => img.addEventListener("click", () => ctx.openPhotoZoom(img.dataset.pZoom, party.name)));
+
+      const delBtn = document.getElementById("deletePartyBtn");
+      if (delBtn && existing) {
+        delBtn.addEventListener("click", () => {
+          const led = DB.computePartyLedger(existing, partyType, DB.getState());
+          if (led.docCount > 0 || led.paymentCount > 0 || Number(existing.openingBalance || 0) > 0) {
+            return ctx.showToast(`Cannot delete — ${led.docCount} bill(s) & ${led.paymentCount} payment(s) linked.`);
+          }
+          if (!confirm(`Delete ${existing.name}? It will move to the 30-day Recycle Bin.`)) return;
+          DB.deleteRecord(col, existing.id, `Deleted ${partyType} ${existing.name}`);
+          ctx.closeModal();
+          if (ctx.refresh) ctx.refresh();
+          ctx.showToast(`${existing.name} moved to Recycle Bin.`);
+        });
+      }
 
       document.getElementById("savePartyBtn").addEventListener("click", () => {
         const name = document.getElementById("pName").value.trim();
@@ -232,20 +248,22 @@
     });
   }
 
-  function openRecordPaymentModal(party, partyType, ctx) {
+  function openRecordPaymentModal(party, partyType, ctx, existingPayment) {
     const ledger = DB.computePartyLedger(party, partyType, DB.getState());
-    const pay = {
-      id: genId("pay"),
-      date: todayStr(),
-      partyType,
-      partyId: party.id,
-      partyName: party.name,
-      amount: Math.max(0, ledger.balanceDue),
-      method: "Cash",
-      reference: "",
-      photoUrl: "",
-      note: "",
-    };
+    const pay = existingPayment
+      ? { ...existingPayment }
+      : {
+          id: genId("pay"),
+          date: todayStr(),
+          partyType,
+          partyId: party.id,
+          partyName: party.name,
+          amount: Math.max(0, ledger.balanceDue),
+          method: "Cash",
+          reference: "",
+          photoUrl: "",
+          note: "",
+        };
 
     const draw = () => {
       ctx.openModal(
@@ -476,6 +494,12 @@
                     ${pay.note ? `<div class="muted" style="margin-top:4px">Note: ${esc(pay.note)}</div>` : ""}
                   ` : ""}
                   ${photo ? `<div style="margin-top:6px"><img src="${esc(photo)}" class="rec-thumb" data-pl-zoom="${esc(photo)}" alt="Proof"/></div>` : ""}
+                  <div style="display:flex;gap:6px;margin-top:8px">
+                    ${doc ? `<button class="btn btn-secondary btn-sm" data-pl-edit-doc="${esc(doc.id)}" data-pl-doc-kind="${isSup ? "purchase" : "bill"}" type="button">Edit ${isSup ? "Purchase" : "Bill"}</button>
+                             <button class="btn btn-danger btn-sm" data-pl-del-doc="${esc(doc.id)}" data-pl-doc-kind="${isSup ? "purchase" : "bill"}" type="button">Delete</button>` : ""}
+                    ${pay ? `<button class="btn btn-secondary btn-sm" data-pl-edit-pay="${esc(pay.id)}" type="button">Edit Payment</button>
+                             <button class="btn btn-danger btn-sm" data-pl-del-pay="${esc(pay.id)}" type="button">Delete</button>` : ""}
+                  </div>
                 </div>
               </details>`;
           }).join("") : `<div class="empty-state">No transactions yet for ${esc(party.name)}.</div>`}
@@ -495,6 +519,44 @@
     document.getElementById("plEditBtn").addEventListener("click", () => openPartyEditor(partyType, party, ctx));
     document.querySelectorAll("[data-pl-zoom]").forEach((img) =>
       img.addEventListener("click", () => ctx.openPhotoZoom(img.dataset.plZoom, party.name))
+    );
+    document.querySelectorAll("[data-pl-edit-doc]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const kind = btn.dataset.plDocKind;
+        const col = kind === "purchase" ? "purchases" : "bills";
+        const found = (DB.getState()[col] || []).find((x) => x.id === btn.dataset.plEditDoc);
+        if (found && ctx.openDocEdit) ctx.openDocEdit(kind, found);
+      })
+    );
+    document.querySelectorAll("[data-pl-del-doc]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const kind = btn.dataset.plDocKind;
+        const col = kind === "purchase" ? "purchases" : "bills";
+        const found = (DB.getState()[col] || []).find((x) => x.id === btn.dataset.plDelDoc);
+        if (!found || !confirm(`Delete ${found.billNo || found.purchaseNo}? Stock & linked payments will be reversed and moved to Recycle Bin.`)) return;
+        const cleanPay = DB.cleanupPaymentsForDoc(found.id, DB.getState());
+        cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to deleted ${found.billNo || found.purchaseNo}`));
+        if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation`);
+        const deltas = kind === "purchase" ? DB.computePurchaseStockDeltas(found, null) : DB.computeStockDeltas(found, null);
+        DB.deleteRecord(col, found.id, `Deleted ${found.billNo || found.purchaseNo}`, DB.applyStockDeltas(DB.getState().items, deltas));
+        if (ctx.refresh) ctx.refresh();
+        openPartyLedgerModal(party, partyType, ctx);
+      })
+    );
+    document.querySelectorAll("[data-pl-edit-pay]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const found = (DB.getState().payments || []).find((x) => x.id === btn.dataset.plEditPay);
+        if (found) openRecordPaymentModal(party, partyType, ctx, found);
+      })
+    );
+    document.querySelectorAll("[data-pl-del-pay]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const found = (DB.getState().payments || []).find((x) => x.id === btn.dataset.plDelPay);
+        if (!found || !confirm(`Delete payment of ${fmtMoney(found.amount)}?`)) return;
+        DB.deleteRecord("payments", found.id, `Deleted payment ${fmtMoney(found.amount)} (${party.name})`);
+        if (ctx.refresh) ctx.refresh();
+        openPartyLedgerModal(party, partyType, ctx);
+      })
     );
   }
 

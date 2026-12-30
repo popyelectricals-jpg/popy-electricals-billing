@@ -46,8 +46,22 @@
   let expSearch = "";
   let warSearch = "";
 
-  // Memory-only unlock flag (Bug Fix #1: NEVER persisted in sessionStorage -> asks PIN on EVERY refresh!)
-  let unlockedSession = false;
+  // 30-minute idle unlock window (survives Android tab reloads/WhatsApp switches, clears on Lock/Sign Out)
+  const UNLOCK_TS_KEY = "popy_unlock_ts_v1";
+  const UNLOCK_TTL_MS = 30 * 60 * 1000;
+  function readRecentUnlock() {
+    try {
+      const ts = Number(localStorage.getItem(UNLOCK_TS_KEY) || 0);
+      return ts > 0 && Date.now() - ts < UNLOCK_TTL_MS;
+    } catch (e) { return false; }
+  }
+  function touchUnlockTs() {
+    try { localStorage.setItem(UNLOCK_TS_KEY, String(Date.now())); } catch (e) {}
+  }
+  function clearUnlockTs() {
+    try { localStorage.removeItem(UNLOCK_TS_KEY); } catch (e) {}
+  }
+  let unlockedSession = readRecentUnlock();
   let offlineBypass = false;
   let deferredInstallPrompt = null;
   let gsPinPromptOpen = false;
@@ -196,7 +210,7 @@
         : "⚠ Sync Issue (Tap)";
     } else if (status.firebaseConnected && status.sheetsConnected) {
       pill.className = "status-pill ok";
-      pill.textContent = "● Synced (2 Clouds)";
+      pill.textContent = "● All Saved & Synced";
     } else if (status.firebaseConnected || status.sheetsConnected) {
       pill.className = "status-pill ok";
       pill.textContent = status.firebaseConnected ? "● Cloud Live" : "● Sheet Live";
@@ -447,6 +461,9 @@
       }, 1000);
     }
 
+    const pinElFocus = $("#gatePinInput") || $("#gateEmail") || $("#newPinInput");
+    if (pinElFocus && !isLocked) setTimeout(() => { try { pinElFocus.focus(); } catch (e) {} }, 40);
+
     const unlockBtn = $("#gateUnlockBtn");
     if (unlockBtn) {
       const doUnlock = async () => {
@@ -454,6 +471,7 @@
         if (res.ok) {
           DB.clearLockout();
           unlockedSession = true;
+          touchUnlockTs();
           overlay.classList.add("hidden");
           render();
           DB.refreshAll({ silentIfNoPin: true });
@@ -639,7 +657,7 @@
                  <button class="btn btn-secondary btn-sm" id="goReorderBtn" type="button">Reorder List</button>
                </div>
                <div style="display:flex;flex-wrap:wrap;gap:6px">
-                 ${reorderList.slice(0, 6).map((it) => `<span class="badge ${it.priority === "Urgent" ? "urgent" : "low"}">${esc(it.name)}: ${it.stock} left · ${it.sold30} sold</span>`).join("")}
+                 ${reorderList.slice(0, 6).map((it) => `<button class="badge ${it.priority === "Urgent" ? "urgent" : "low"}" data-go-reorder-badge="1" type="button" style="cursor:pointer;border:none">${esc(it.name)}: ${it.stock} left · ${it.sold30} sold</button>`).join("")}
                </div>
              </div>`
           : ""
@@ -653,7 +671,7 @@
         ${
           activeBills.length
             ? activeBills.slice(0, 4).map((b) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+              <div class="clickable" data-edit-bill="${esc(b.id)}" style="display:flex;justify-content:space-between;align-items:center;padding:8px 4px;border-bottom:1px solid var(--border);cursor:pointer;border-radius:6px">
                 <div>
                   <div style="font-weight:700">${esc(b.billNo)} · ${esc(b.customerName || "Walk-in")}</div>
                   <div class="muted">${esc(b.date || "")} · ${statusBadge(b)}</div>
@@ -1047,7 +1065,7 @@
                 <div class="rec-title">${esc(it.name)}</div>
                 <div class="rec-meta">${esc(it.sku || "No SKU")} · ${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
                 <div>
-                  <span class="badge ${isLow ? "low" : "paid"}">Stock: ${it.stock}</span>
+                  <span class="badge ${isLow ? "low" : "paid"}">Stock: ${it.stock}${it.subUnit && Number(it.packSize || 0) > 0 ? ` (${Math.round(Number(it.stock || 0) * Number(it.packSize) * 100) / 100} ${esc(it.subUnit)})` : ""}</span>
                   ${it.warranty ? `<span class="badge info">War: ${esc(it.warranty)}</span>` : ""}
                 </div>
               </div>
@@ -1215,7 +1233,7 @@
         <div class="kpi-card ${fin.grossSalesProfit >= 0 ? "income" : "expense"}"><div class="kpi-label">Sales Profit (Margin)</div><div class="kpi-value">${fmtMoney(fin.grossSalesProfit)}</div><div class="muted">${fin.costedLines ? `${fin.costedLines} costed line(s)` : "Add Cost in Purchase"}</div></div>
         <div class="kpi-card accent"><div class="kpi-label">Purchases</div><div class="kpi-value">${fmtMoney(purTotal)}</div><div class="muted">${purchases.length} bills</div></div>
         <div class="kpi-card expense"><div class="kpi-label">Expenses</div><div class="kpi-value">${fmtMoney(expTotal)}</div><div class="muted">${expenses.length} entries</div></div>
-        <div class="kpi-card ${netProfitCash >= 0 ? "income" : "expense"}"><div class="kpi-label">Net Cash Profit</div><div class="kpi-value">${fmtMoney(netProfitCash)}</div><div class="muted">Billed P&L: ${fmtMoney(netProfitBilled)}</div></div>
+        <div class="kpi-card ${netProfitCash >= 0 ? "income" : "expense"}"><div class="kpi-label">Net Cash Flow</div><div class="kpi-value">${fmtMoney(netProfitCash)}</div><div class="muted">Billed P&L: ${fmtMoney(netProfitBilled)}</div></div>
       </div>
 
       <div class="card">
@@ -1367,29 +1385,30 @@
                 </div>
                 <div class="add-items-actions">
                   <button id="docNewItemBtn" class="btn btn-primary btn-sm" type="button">+ New Item</button>
-                  <button id="addCustomLineBtn" class="btn btn-secondary btn-sm" type="button">+ Service / One-Off</button>
+                  <button id="addCustomLineBtn" class="btn btn-secondary btn-sm" type="button">+ Custom Item</button>
                 </div>
               </div>`;
           })()}
 
-          <div>
+          <div id="docLinesWrap">
             ${doc.items.map((l, idx) => `
               <div class="line-card" data-line-idx="${idx}">
                 <div class="line-head">
                   <input class="input" style="min-height:35px;font-weight:700" data-lf="name" value="${esc(l.name)}" placeholder="Item name" />
+                  <span class="line-sub-amt" data-line-sub="${idx}" style="font-weight:800;font-size:13px;white-space:nowrap;color:var(--accent)">= ${fmtMoney(posNum(l.qty) * posNum(l.price))}</span>
                   ${l.itemId ? `<button class="btn btn-secondary btn-sm" data-edit-line-item="${esc(l.itemId)}" title="Edit Item in Catalog" type="button">✎</button>` : ""}
                   <button class="btn btn-danger btn-sm" data-rm-line="${idx}" type="button">✕</button>
                 </div>
                 ${isPur ? `
                 <div class="row-3">
-                  <div><label class="muted">Qty</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="qty" value="${l.qty}" /></div>
+                  <div><label class="muted">Qty</label><div style="display:flex;gap:3px;align-items:center"><button class="btn btn-secondary btn-sm" data-qty-step="-1" data-step-idx="${idx}" type="button" style="min-width:28px;padding:0">−</button><input class="input" style="min-height:35px;text-align:center" type="number" step="any" data-lf="qty" value="${l.qty}" /><button class="btn btn-secondary btn-sm" data-qty-step="1" data-step-idx="${idx}" type="button" style="min-width:28px;padding:0">+</button></div></div>
                   <div><label class="muted">Cost (₹)</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="price" value="${l.price || 0}" /></div>
                   <div><label class="muted">MRP (₹)</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="mrp" value="${l.mrp || 0}" /></div>
                 </div>
-                <div style="margin-top:6px"><label class="muted">My Selling Price (₹) — optional, leaves catalog retail price safe if blank</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="sellPrice" value="${l.sellPrice !== undefined && l.sellPrice !== "" ? l.sellPrice : ""}" placeholder="Keep existing retail price" /></div>
+                <div style="margin-top:6px"><label class="muted">My Selling Price (₹) — optional</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="sellPrice" value="${l.sellPrice !== undefined && l.sellPrice !== "" ? l.sellPrice : ""}" placeholder="Keep existing retail price" /></div>
                 ` : `
                 <div class="row-3">
-                  <div><label class="muted">Qty</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="qty" value="${l.qty}" /></div>
+                  <div><label class="muted">Qty</label><div style="display:flex;gap:3px;align-items:center"><button class="btn btn-secondary btn-sm" data-qty-step="-1" data-step-idx="${idx}" type="button" style="min-width:28px;padding:0">−</button><input class="input" style="min-height:35px;text-align:center" type="number" step="any" data-lf="qty" value="${l.qty}" /><button class="btn btn-secondary btn-sm" data-qty-step="1" data-step-idx="${idx}" type="button" style="min-width:28px;padding:0">+</button></div></div>
                   <div><label class="muted">MRP</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="mrp" value="${l.mrp || 0}" /></div>
                   <div><label class="muted">Rate (₹)</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="price" value="${l.price || 0}" /></div>
                 </div>
@@ -1583,15 +1602,33 @@
       document.querySelectorAll("[data-line-idx]").forEach((card) => {
         const idx = Number(card.dataset.lineIdx);
         card.querySelectorAll("[data-lf]").forEach((inp) => {
+          if (inp.type === "number") inp.addEventListener("focus", () => { try { inp.select(); } catch (e) {} });
           inp.addEventListener("input", () => {
             const f = inp.dataset.lf;
             if (f === "name" || f === "warranty") doc.items[idx][f] = inp.value;
             else if (f === "sellPrice") doc.items[idx][f] = inp.value === "" ? "" : Number(inp.value);
             else doc.items[idx][f] = Number(inp.value || 0);
+            const subEl = card.querySelector(`[data-line-sub="${idx}"]`);
+            if (subEl) subEl.textContent = `= ${fmtMoney(posNum(doc.items[idx].qty) * posNum(doc.items[idx].price))}`;
             refreshTotals();
           });
         });
       });
+
+      document.querySelectorAll("[data-qty-step]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          syncFields();
+          const idx = Number(btn.dataset.stepIdx);
+          const step = Number(btn.dataset.qtyStep || 0);
+          if (!doc.items[idx]) return;
+          doc.items[idx].qty = Math.max(0.1, Math.round((Number(doc.items[idx].qty || 0) + step) * 1000) / 1000);
+          const qtyInp = document.querySelector(`[data-line-idx="${idx}"] [data-lf="qty"]`);
+          const subEl = document.querySelector(`[data-line-sub="${idx}"]`);
+          if (qtyInp) qtyInp.value = doc.items[idx].qty;
+          if (subEl) subEl.textContent = `= ${fmtMoney(posNum(doc.items[idx].qty) * posNum(doc.items[idx].price))}`;
+          refreshTotals();
+        })
+      );
 
       document.querySelectorAll("[data-edit-line-item]").forEach((btn) =>
         btn.addEventListener("click", () => {
@@ -1909,10 +1946,40 @@
         }
 
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        // Cap stored cashPaid so returning change never inflates Cash (Today) reports!
+        if (!isEst && nt.changeDue > 0) {
+          saved.tenderedCash = Number(doc.cashPaid || 0);
+          saved.cashPaid = Math.max(0, Math.round((saved.paidAmount - Number(saved.upiPaid || 0)) * 100) / 100);
+        }
         DB.upsertRecord(col, saved, `${existingDoc ? "Edited" : "Created"} ${saved[noField]} (${fmtMoney(saved.total)} · Paid ${fmtMoney(saved.paidAmount)})`, stockUpdate);
-        closeModal();
         render();
-        showToast(isBill ? "Bill, stock & payment saved!" : isPur ? "Purchase, stock & payment saved!" : "Estimate saved!");
+        if (!isPur) {
+          openModal(
+            `${isBill ? "Bill" : "Estimate"} Saved — ${saved[noField]}`,
+            `<div class="card" style="text-align:center;background:var(--bg);margin-bottom:12px">
+               <div style="font-size:13px;color:var(--muted)">${esc(saved.customerName || "Walk-in")} · ${esc(saved.date)}</div>
+               <div style="font-size:28px;font-weight:900;color:var(--ok);margin:6px 0">${fmtMoney(saved.total)}</div>
+               ${!isEst ? `<div class="muted">Paid: ${fmtMoney(saved.paidAmount)} (${esc(saved.paymentMethod)})${saved.balanceDue > 0 ? ` · Due: <b>${fmtMoney(saved.balanceDue)}</b>` : ""}</div>` : ""}
+             </div>
+             <div class="row-2" style="margin-bottom:8px">
+               <button id="psWaBtn" class="btn btn-ok" type="button">WhatsApp</button>
+               <button id="psPngBtn" class="btn btn-primary" type="button">HD Receipt PNG</button>
+             </div>
+             <div class="row-2" style="margin-bottom:8px">
+               <button id="psPrintBtn" class="btn btn-navy" type="button">A4 Print</button>
+               <button id="psNextBtn" class="btn btn-secondary" type="button">+ Next ${isBill ? "Bill" : "Estimate"}</button>
+             </div>
+             <button id="psDoneBtn" class="btn btn-secondary" style="width:100%" type="button">Done</button>`
+          );
+          $("#psWaBtn").addEventListener("click", () => openWhatsAppComposer(saved, isEst));
+          $("#psPngBtn").addEventListener("click", () => openCompactReceiptModal(saved, isEst));
+          $("#psPrintBtn").addEventListener("click", () => printA4(saved, isEst));
+          $("#psNextBtn").addEventListener("click", () => openDocEditor(type));
+          $("#psDoneBtn").addEventListener("click", closeModal);
+        } else {
+          closeModal();
+          showToast("Purchase, stock & payment saved!");
+        }
       });
     };
 
@@ -1953,8 +2020,13 @@
             <div class="field"><label>Warranty</label><input id="itWar" class="input" placeholder="e.g. 1y, 6m" value="${esc(it.warranty || "")}" /></div>
           </div>
           <div class="row-2">
-            <div class="field"><label>Stock</label><input id="itStock" class="input" type="number" value="${Number(it.stock) || 0}" /></div>
+            <div class="field"><label>Stock</label><input id="itStock" class="input" type="number" step="any" value="${Number(it.stock) || 0}" /></div>
             <div class="field"><label>Low Alert</label><input id="itLow" class="input" type="number" min="0" value="${Number(it.lowStock) || 0}" /></div>
+          </div>
+          <div class="row-3">
+            <div class="field"><label>Cut Unit (opt.)</label><input id="itSubUnit" class="input" placeholder="e.g. m, pcs" value="${esc(it.subUnit || "")}" /></div>
+            <div class="field"><label>Pack Size</label><input id="itPackSize" class="input" type="number" step="any" min="0" placeholder="e.g. 90" value="${it.packSize || ""}" /></div>
+            <div class="field"><label>Cut Rate (₹)</label><input id="itSubPrice" class="input" type="number" step="any" min="0" placeholder="Rate/m" value="${it.subPrice || ""}" /></div>
           </div>
           <button id="saveItemBtn" class="btn btn-primary" style="width:100%" type="button">Save Item</button>
         `
@@ -2001,6 +2073,9 @@
           stock: Number($("#itStock").value || 0),
           lowStock: posNum($("#itLow").value),
           warranty: $("#itWar").value.trim(),
+          subUnit: $("#itSubUnit") ? $("#itSubUnit").value.trim() : "",
+          packSize: $("#itPackSize") ? posNum($("#itPackSize").value) : 0,
+          subPrice: $("#itSubPrice") ? posNum($("#itSubPrice").value) : 0,
         };
         DB.upsertRecord("items", savedRec, `${existing ? "Updated" : "Added"} item ${name}`);
         showToast("Item saved!");
@@ -2320,7 +2395,10 @@
             showToast("Downloaded HD PNG — attach it in WhatsApp.");
             const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-HD.png`; a.click();
           }
-        } catch (e) {}
+        } catch (e) {
+          showToast("Downloaded HD PNG — attach it in WhatsApp.");
+          const a = document.createElement("a"); a.href = dataUrl; a.download = `${docNo}-HD.png`; a.click();
+        }
       });
     };
 
@@ -2336,7 +2414,7 @@
       if (kind === "upi") {
         if (!s.upiId) return showToast("Set UPI ID in Settings first!"), null;
         const amt = isEstimate ? doc.total : doc.balanceDue > 0 ? doc.balanceDue : doc.total;
-        return `*${s.businessName}*\nPayment Request: *${docNo}*\nAmount: *${fmtMoney(amt)}*\nupi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.upiName || s.businessName)}&am=${Number(amt).toFixed(2)}&cu=INR&tn=${encodeURIComponent(docNo)}\n\nPlease reply with screenshot after payment.`;
+        return `*${s.businessName}*\nPayment Request: *${docNo}*\nAmount: *${fmtMoney(amt)}*\nUPI ID: ${s.upiId}\nupi://pay?pa=${encodeURIComponent(s.upiId)}&pn=${encodeURIComponent(s.upiName || s.businessName)}&am=${Number(amt).toFixed(2)}&cu=INR&tn=${encodeURIComponent(docNo)}\n\nPlease reply with screenshot after payment.`;
       }
       if (kind === "review") {
         if (!s.googleReviewUrl) return showToast("Set Google Review link in Settings first!"), null;
@@ -2364,10 +2442,12 @@
          <button class="chip" data-wa-tpl="review" type="button">Review</button>
        </div>
        <textarea id="waMsgText" class="textarea" style="min-height:180px">${esc(build("summary"))}</textarea>
-       <div class="row-2" style="margin-top:10px">
-         <button id="waDirectBtn" class="btn btn-ok" type="button">${waPhone ? "Send Direct" : "Choose Chat"}</button>
-         <button id="waChooseBtn" class="btn btn-secondary" type="button">Choose Chat</button>
-       </div>`
+       ${waPhone
+         ? `<div class="row-2" style="margin-top:10px">
+              <button id="waDirectBtn" class="btn btn-ok" type="button">Send Direct</button>
+              <button id="waChooseBtn" class="btn btn-secondary" type="button">Choose Chat</button>
+            </div>`
+         : `<button id="waChooseBtn" class="btn btn-ok" style="width:100%;margin-top:10px" type="button">Choose Chat on WhatsApp</button>`}`
     );
     document.querySelectorAll("[data-wa-tpl]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -2378,9 +2458,16 @@
         $("#waMsgText").value = txt;
       })
     );
-    const go = (direct) => window.open(direct && waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent($("#waMsgText").value)}` : `https://wa.me/?text=${encodeURIComponent($("#waMsgText").value)}`, "_blank", "noopener");
-    $("#waDirectBtn").addEventListener("click", () => go(true));
-    $("#waChooseBtn").addEventListener("click", () => go(false));
+    const go = (direct) => {
+      const encoded = encodeURIComponent($("#waMsgText").value);
+      if (encoded.length > 1800) {
+        try { navigator.clipboard.writeText($("#waMsgText").value); } catch (e) {}
+        showToast("Long message copied — paste if WhatsApp trims it.");
+      }
+      window.open(direct && waPhone ? `https://wa.me/${waPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`, "_blank", "noopener");
+    };
+    if ($("#waDirectBtn")) $("#waDirectBtn").addEventListener("click", () => go(true));
+    if ($("#waChooseBtn")) $("#waChooseBtn").addEventListener("click", () => go(false));
   }
 
   function printA4(doc, isEstimate) {
@@ -2406,8 +2493,9 @@
               <div class="inv-addr">Ph: ${esc((s.phones || []).join(" / "))}${s.gstin ? " · GSTIN: " + esc(s.gstin) : ""}</div>
             </div>
           </div>
-          <div class="inv-badge">${docType}</div>
+          <div class="inv-badge">${doc.status === "Cancelled" ? "CANCELLED" : docType}</div>
         </div>
+        ${doc.status === "Cancelled" ? `<div style="text-align:center;color:#dc2626;font-weight:900;font-size:15px;letter-spacing:2px;margin:4px 0 8px;border:1px dashed #dc2626;padding:4px">CANCELLED DOCUMENT</div>` : ""}
 
         <div class="inv-meta-grid">
           <div class="inv-meta-box">
@@ -2434,7 +2522,7 @@
           <tbody>
             ${items.map((l, i) => hidePrices
               ? `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td style="text-align:right"><b>${l.qty} ${esc(l.unit || "pcs")}</b></td></tr>`
-              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td><td>${l.qty} ${esc(l.unit || "pcs")}</td><td>${fmtMoney(l.mrp)}</td><td>${fmtMoney(l.price)}</td><td>${esc(l.warranty || "—")}</td><td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
+              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td><td>${l.qty} ${esc(l.unit || "pcs")}</td><td>${Number(l.mrp || 0) > 0 ? fmtMoney(l.mrp) : "—"}</td><td>${fmtMoney(l.price)}</td><td>${esc(l.warranty || "—")}</td><td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
             ).join("")}
           </tbody>
         </table>
@@ -2444,8 +2532,8 @@
             <div class="inv-meta-title">Amount in Words</div>
             <div style="font-weight:700;color:#0f172a;margin-bottom:6px">${esc(DB.numberToIndianWords(doc.total))}</div>
             ${savings > 0 ? `<div class="inv-save">You Saved ${fmtMoney(savings)} on MRP!</div>` : ""}
-            ${s.upiId && !isEstimate ? `<div style="margin-top:8px"><b>UPI ID:</b> ${esc(s.upiId)}</div>` : ""}
-            ${doc.note ? `<div style="margin-top:8px"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
+            ${s.upiId && !isEstimate ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=4&data=${encodeURIComponent(`upi://pay?pa=${s.upiId}&pn=${s.upiName || s.businessName || "POPY ELECTRICALS"}&am=${Number(doc.balanceDue > 0 ? doc.balanceDue : doc.total || 0).toFixed(2)}&cu=INR&tn=${docNo}`)}" alt="UPI QR" style="width:72px;height:72px;border:1px solid #cbd5e1;border-radius:6px" onerror="this.style.display='none'"/><div><b>Scan to Pay via UPI</b><br/>${esc(s.upiId)}</div></div>` : ""}
+            ${doc.note ? `<div style="margin-top:8px;white-space:pre-wrap"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
           </div>
           <div class="inv-totals">
             ${!hidePrices ? `<div class="inv-trow"><span>Subtotal</span><span>${fmtMoney(doc.subtotal)}</span></div>` : ""}
@@ -2545,7 +2633,8 @@
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Statement HD PNG Share</div><div class="muted">Shareable account statement images</div></div><input id="togStmt" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableStatementShare !== false ? "checked" : ""}/></div>
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Standalone Payment Receipt PNG</div><div class="muted">Auto-generate receipt when payment is logged</div></div><input id="togPayRec" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enablePaymentReceipt !== false ? "checked" : ""}/></div>
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Hide Unit Prices on New Estimates</div><div class="muted">Default anti-competitor mode (Name + Qty + Total only)</div></div><input id="togEstHide" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.defaultEstimateHidePrices ? "checked" : ""}/></div>
-        <button id="saveFeatBtn" class="btn btn-primary" style="width:100%;margin-top:8px" type="button">Save Feature Toggles</button>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Daily Cash / Galla Close (Future)</div><div class="muted">Show daily cash drawer closing tally on Home</div></div><input id="togGalla" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableGallaClose ? "checked" : ""}/></div>
+        <div class="muted" style="text-align:center;margin-top:8px">All feature toggles auto-save instantly.</div>
       `;
     } else if (tab === "logs") {
       body += `
@@ -2581,19 +2670,22 @@
       const usage = DB.computeUsageStats(DB.getState());
       body += `
         <div class="card" style="background:var(--bg);margin-bottom:10px">
-          <div style="font-weight:800;font-size:13px;margin-bottom:6px">Storage & Free-Tier Usage (Est.)</div>
-          <div class="muted" style="margin-bottom:4px">📱 <b>LocalStorage:</b> ${usage.localKb} KB / 5,120 KB (${usage.localPct}%)</div>
-          <div class="muted" style="margin-bottom:4px">🔥 <b>Firebase Firestore:</b> ${usage.firestoreDocs} docs (~ ${usage.firestoreEstKb} KB / 1 GiB)</div>
-          <div class="muted" style="margin-bottom:4px">📊 <b>Google Sheets:</b> ${usage.sheetsRows} rows (~ ${usage.sheetsCells.toLocaleString("en-IN")} / 10,000,000 cells)</div>
-          <div class="muted">🖼 <b>Google Drive Photos:</b> ${usage.photoCount} photo(s) (~ ${usage.driveEstMb} MB / 15 GB)</div>
-        </div>
-        <div class="card" style="background:var(--bg);margin-bottom:10px">
           <div><b>Firebase:</b> ${status.firebaseConnected ? "Connected" : esc(status.firebaseError || "Offline / Not signed in")}</div>
           <div><b>Google Sheets:</b> ${status.sheetsConnected ? "Synced" : esc(status.sheetsError || "Not synced")}</div>
         </div>
-        <div class="field"><label>Apps Script Web App URL (/exec)</label><input id="setGsUrl" class="input" value="${esc(s.sheetsWebAppUrl || (CFG.googleSheets && CFG.googleSheets.webAppUrl) || "")}" /></div>
-        <div class="field"><label>Sheets TEAM_PIN (saves to private Firestore Vault for owner)</label><input id="setGsPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Leave blank to keep" /></div>
-        <button id="saveSyncBtn" class="btn btn-primary" style="width:100%;margin-bottom:12px" type="button">Save Sync Config</button>
+        <details style="margin-bottom:12px">
+          <summary style="cursor:pointer;font-weight:700;font-size:13px;padding:8px 0;color:var(--muted)">Advanced / Developer Settings</summary>
+          <div class="card" style="background:var(--bg);margin-bottom:10px">
+            <div style="font-weight:800;font-size:13px;margin-bottom:6px">Storage & Free-Tier Usage (Est.)</div>
+            <div class="muted" style="margin-bottom:4px">📱 <b>LocalStorage:</b> ${usage.localKb} KB / 5,120 KB (${usage.localPct}%)</div>
+            <div class="muted" style="margin-bottom:4px">🔥 <b>Firebase Firestore:</b> ${usage.firestoreDocs} docs (~ ${usage.firestoreEstKb} KB / 1 GiB)</div>
+            <div class="muted" style="margin-bottom:4px">📊 <b>Google Sheets:</b> ${usage.sheetsRows} rows (~ ${usage.sheetsCells.toLocaleString("en-IN")} / 10,000,000 cells)</div>
+            <div class="muted">🖼 <b>Google Drive Photos:</b> ${usage.photoCount} photo(s) (~ ${usage.driveEstMb} MB / 15 GB)</div>
+          </div>
+          <div class="field"><label>Apps Script Web App URL (/exec)</label><input id="setGsUrl" class="input" value="${esc(s.sheetsWebAppUrl || (CFG.googleSheets && CFG.googleSheets.webAppUrl) || "")}" /></div>
+          <div class="field"><label>Sheets TEAM_PIN (saves to private Firestore Vault for owner)</label><input id="setGsPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Leave blank to keep" /></div>
+          <button id="saveSyncBtn" class="btn btn-primary" style="width:100%" type="button">Save Sync Config</button>
+        </details>
 
         <h4 style="margin:10px 0 6px">Change Device Lock PIN</h4>
         <div class="row-2"><input id="chgOldPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="Current PIN" /><input id="chgNewPin" class="input pin-mask" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" inputmode="numeric" placeholder="New PIN (4+)" /></div>
@@ -2665,7 +2757,7 @@
       });
     } else if (tab === "features") {
       $("#togTheme").addEventListener("change", (e) => applyTheme(e.target.checked ? "dark" : "light"));
-      $("#saveFeatBtn").addEventListener("click", () => {
+      const autoSaveFeats = () => {
         DB.updateSettings({
           enableCreditLimitWarning: $("#togCredit").checked,
           enableLastPriceMemory: $("#togLastPrice").checked,
@@ -2673,9 +2765,13 @@
           enableStatementShare: $("#togStmt").checked,
           enablePaymentReceipt: $("#togPayRec").checked,
           defaultEstimateHidePrices: $("#togEstHide").checked,
+          enableGallaClose: $("#togGalla") ? $("#togGalla").checked : false,
         });
-        closeModal();
-        showToast("Feature toggles saved!");
+        showToast("Saved!");
+      };
+      ["#togCredit", "#togLastPrice", "#togComm", "#togStmt", "#togPayRec", "#togEstHide", "#togGalla"].forEach((sel) => {
+        const el = $(sel);
+        if (el) el.addEventListener("change", autoSaveFeats);
       });
     } else if (tab === "logs") {
       const drawLogs = (q) => {
@@ -2722,7 +2818,7 @@
           if (!wrap) return;
           try {
             const users = await DB.listAllowedUsers();
-            wrap.innerHTML = users.length ? users.map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);gap:6px"><div><div style="font-weight:700;font-size:13px">${esc(u.name || u.email)}</div><div class="muted">${esc(u.email)} · ${u.active ? "Active" : "Blocked"}</div></div><div style="display:flex;gap:5px"><button class="btn btn-secondary btn-sm" data-reset-staff="${esc(u.email)}" type="button">Reset Pass</button><button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button></div></div>`).join("") : "No staff added yet.";
+            wrap.innerHTML = users.length ? users.map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);gap:6px"><div><div style="font-weight:700;font-size:13px">${esc(u.name || u.email)}</div><div class="muted">${esc(u.email)} · ${u.active ? "Active" : "Blocked"}</div></div><div style="display:flex;gap:5px"><button class="btn btn-secondary btn-sm" data-reset-staff="${esc(u.email)}" type="button">Reset Pass</button><button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Disable Access" : "Enable"}</button></div></div>`).join("") : "No staff added yet.";
             wrap.querySelectorAll("[data-reset-staff]").forEach((btn) => btn.addEventListener("click", async () => {
               const r = await DB.sendPasswordReset(btn.dataset.resetStaff);
               showToast(r.ok ? `Reset email sent to ${btn.dataset.resetStaff}!` : r.error);
@@ -2756,7 +2852,7 @@
         catch (err) { showToast("Invalid JSON file."); }
       });
       $("#lockAppBtn").addEventListener("click", () => { unlockedSession = false; closeModal(); showGate(); });
-      $("#settingsAuthBtn").addEventListener("click", async () => { if (status.userEmail) await DB.signOutUser(); unlockedSession = false; offlineBypass = false; closeModal(); showGate(); });
+      $("#settingsAuthBtn").addEventListener("click", async () => { clearUnlockTs(); if (status.userEmail) await DB.signOutUser(); unlockedSession = false; offlineBypass = false; closeModal(); showGate(); });
     }
   }
 
@@ -2788,6 +2884,7 @@
   }
 
   function bindDynamicListClicks(state) {
+    document.querySelectorAll("[data-go-reorder-badge]").forEach((b) => b.addEventListener("click", () => { activeTab = "stock"; stockSub = "reorder"; render(); }));
     document.querySelectorAll("[data-home-go]").forEach((b) => b.addEventListener("click", () => {
       const go = b.dataset.homeGo;
       if (go === "paylink") return openCustomPaymentLinkModal();

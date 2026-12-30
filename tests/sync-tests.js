@@ -268,4 +268,30 @@ test("20. FIFO payment allocates oldest-first across unpaid bills with ZERO doub
   assert.strictEqual(fin.receivables, 500);
 });
 
+test("21. computePartyLedger does NOT double-count FIFO-allocated CRM payments", () => {
+  const party = { id: "c1", name: "Raj", phone: "9876543210", openingBalance: 0 };
+  const state = db.normalizeState({
+    bills: [{ id: "b1", billNo: "PE-001", date: "2026-12-20", customerId: "c1", total: 1000, paidAmount: 500, balanceDue: 500, status: "Active" }],
+    payments: [{ id: "p1", date: "2026-12-25", partyType: "customer", partyId: "c1", amount: 500, allocatedAmount: 500, allocations: [{ docId: "b1", docNo: "PE-001", amount: 500 }], method: "Cash" }],
+  });
+  const ledger = db.computePartyLedger(party, "customer", state);
+  assert.strictEqual(ledger.totalPaid, 500); // NOT 1000!
+  assert.strictEqual(ledger.balanceDue, 500); // NOT 0!
+});
+
+test("22. Deleting/cancelling a bill cleans up orphaned FIFO payments", () => {
+  const state = db.normalizeState({
+    payments: [
+      { id: "p-only", amount: 500, allocatedAmount: 500, allocations: [{ docId: "b1", amount: 500 }] },
+      { id: "p-shared", amount: 800, allocatedAmount: 800, allocations: [{ docId: "b1", amount: 300 }, { docId: "b2", amount: 500 }] },
+    ],
+  });
+  const clean = db.cleanupPaymentsForDoc("b1", state);
+  assert.deepStrictEqual(clean.deletedPaymentIds, ["p-only"]);
+  assert.strictEqual(clean.updatedPayments.length, 1);
+  assert.strictEqual(clean.updatedPayments[0].id, "p-shared");
+  assert.strictEqual(clean.updatedPayments[0].amount, 500);
+  assert.strictEqual(clean.updatedPayments[0].allocatedAmount, 500);
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

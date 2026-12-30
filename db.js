@@ -295,6 +295,8 @@
       enableCommissionTracker: true,
       enableStatementShare: true,
       enablePaymentReceipt: true,
+      defaultEstimateHidePrices: false,
+      defaultLowStock: 5,
       taxEnabled: Boolean(t.enabled),
       gstRate: Number(t.gstRate || 18),
       upiId: p.upiId || "",
@@ -470,23 +472,118 @@
   }
 
   /**
-   * Sort search results alphabetically: prefix matches first, then strict A -> Z.
+   * 3-tier word-level alphabetical search sort:
+   *  Tier 0: full name starts with query
+   *  Tier 1: any subsequent word (2nd, 3rd, etc.) starts with query
+   *  Tier 2: contains query anywhere else
+   * Within each tier, strict alphabetical A -> Z.
    */
   function sortSearchAlpha(list, query, nameFn) {
     const q = String(query || "").trim().toLowerCase();
     const getName = typeof nameFn === "function" ? nameFn : (x) => (x && x.name) || "";
+    const tierOf = (lower) => {
+      if (!q) return 0;
+      if (lower.startsWith(q)) return 0;
+      const words = lower.split(/[\s\-_/.,()]+/).filter(Boolean);
+      for (let i = 1; i < words.length; i++) {
+        if (words[i].startsWith(q)) return 1;
+      }
+      return 2;
+    };
     return (Array.isArray(list) ? list : []).slice().sort((a, b) => {
       const na = String(getName(a) || "").trim();
       const nb = String(getName(b) || "").trim();
-      const la = na.toLowerCase();
-      const lb = nb.toLowerCase();
-      if (q) {
-        const pa = la.startsWith(q) ? 0 : 1;
-        const pb = lb.startsWith(q) ? 0 : 1;
-        if (pa !== pb) return pa - pb;
-      }
+      const ta = tierOf(na.toLowerCase());
+      const tb = tierOf(nb.toLowerCase());
+      if (ta !== tb) return ta - tb;
       return na.localeCompare(nb, "en", { sensitivity: "base", numeric: true });
     });
+  }
+
+  /**
+   * Unified single-source-of-truth financial summary.
+   * Counts BOTH bill-time payments (cashPaid/upiPaid/paidAmount) AND standalone `payments`
+   * so recording a standalone payment ALWAYS reduces Receivables/Due & updates Profit/Income!
+   */
+  function computeFinancialSummary(appState, fromDate, toDate) {
+    const st = appState || {};
+    const from = fromDate || "0000-01-01";
+    const to = toDate || "9999-12-31";
+    const inRange = (d) => {
+      const ds = String(d || "").slice(0, 10);
+      return ds >= from && ds <= to;
+    };
+
+    const bills = (st.bills || []).filter((b) => b && b.status !== "Cancelled" && inRange(b.date));
+    const purchases = (st.purchases || []).filter((p) => p && p.status !== "Cancelled" && inRange(p.date));
+    const expenses = (st.expenses || []).filter((e) => e && inRange(e.date));
+    const payments = (st.payments || []).filter((p) => p && inRange(p.date));
+
+    const salesBilled = bills.reduce((s, b) => s + Number(b.total || 0), 0);
+    const salesCgst = bills.reduce((s, b) => s + Number(b.cgst || 0), 0);
+    const salesSgst = bills.reduce((s, b) => s + Number(b.sgst || 0), 0);
+
+    let billCash = 0;
+    let billUpi = 0;
+    let billPaidTotal = 0;
+    bills.forEach((b) => {
+      const hasSplit = b.cashPaid !== undefined || b.upiPaid !== undefined;
+      const c = hasSplit ? Number(b.cashPaid || 0) : (b.paymentMethod === "Cash" ? Number(b.paidAmount || 0) : 0);
+      const u = hasSplit ? Number(b.upiPaid || 0) : (b.paymentMethod === "UPI" ? Number(b.paidAmount || 0) : 0);
+      billCash += c;
+      billUpi += u;
+      billPaidTotal += Number(b.paidAmount || (c + u) || 0);
+    });
+
+    let custStandalonePaid = 0;
+    let custStandaloneCash = 0;
+    let custStandaloneUpi = 0;
+    let supStandalonePaid = 0;
+    payments.forEach((p) => {
+      const amt = Number(p.amount || 0);
+      if (p.partyType === "supplier") {
+        supStandalonePaid += amt;
+      } else {
+        custStandalonePaid += amt;
+        if (p.method === "Cash") custStandaloneCash += amt;
+        else if (p.method === "UPI") custStandaloneUpi += amt;
+      }
+    });
+
+    const salesCollected = Math.round((billPaidTotal + custStandalonePaid) * 100) / 100;
+    const cashCollected = Math.round((billCash + custStandaloneCash) * 100) / 100;
+    const upiCollected = Math.round((billUpi + custStandaloneUpi) * 100) / 100;
+    const receivables = Math.max(0, Math.round((salesBilled - salesCollected) * 100) / 100);
+
+    const purTotal = purchases.reduce((s, p) => s + Number(p.total || 0), 0);
+    const purBillPaid = purchases.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
+    const purPaid = Math.round((purBillPaid + supStandalonePaid) * 100) / 100;
+    const purGst = purchases.reduce((s, p) => s + Number(p.cgst || 0) + Number(p.sgst || 0), 0);
+    const supplierPayable = Math.max(0, Math.round((purTotal - purPaid) * 100) / 100);
+
+    const expTotal = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netProfitCash = Math.round((salesCollected - purPaid - expTotal) * 100) / 100;
+    const netProfitBilled = Math.round((salesBilled - purTotal - expTotal) * 100) / 100;
+
+    return {
+      billsCount: bills.length,
+      purchasesCount: purchases.length,
+      expensesCount: expenses.length,
+      salesBilled: Math.round(salesBilled * 100) / 100,
+      salesCollected,
+      cashCollected,
+      upiCollected,
+      receivables,
+      salesCgst: Math.round(salesCgst * 100) / 100,
+      salesSgst: Math.round(salesSgst * 100) / 100,
+      purTotal: Math.round(purTotal * 100) / 100,
+      purPaid,
+      purGst: Math.round(purGst * 100) / 100,
+      supplierPayable,
+      expTotal: Math.round(expTotal * 100) / 100,
+      netProfitCash,
+      netProfitBilled,
+    };
   }
 
   /**
@@ -579,6 +676,7 @@
     computePartyLedger,
     getLastSoldPrice,
     sortSearchAlpha,
+    computeFinancialSummary,
     normalizePhotos,
     normalizeState,
     createEmptyState,

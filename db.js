@@ -581,9 +581,11 @@
   }
 
   /**
-   * Unified single-source-of-truth financial summary.
-   * Counts BOTH bill-time payments (cashPaid/upiPaid/paidAmount) AND standalone `payments`
-   * so recording a standalone payment ALWAYS reduces Receivables/Due & updates Profit/Income!
+   * Unified single-source-of-truth financial summary (Cash-Drawer Basis for Collections!).
+   * - Bill-time initial payments count on `bill.date` (minus any FIFO `allocatedFromPayments`).
+   * - Standalone `payments` (incl. FIFO payments for old bills!) count on `payment.date`.
+   * - Opening balances from Customers/Suppliers are included in total Receivables / Payables.
+   * - Also calculates `grossSalesProfit` = sum((line.price - item.purchasePrice) * qty) for sales in range!
    */
   function computeFinancialSummary(appState, fromDate, toDate) {
     const st = appState || {};
@@ -598,32 +600,58 @@
     const purchases = (st.purchases || []).filter((p) => p && p.status !== "Cancelled" && inRange(p.date));
     const expenses = (st.expenses || []).filter((e) => e && inRange(e.date));
     const payments = (st.payments || []).filter((p) => p && inRange(p.date));
+    const itemCostMap = new Map();
+    (st.items || []).forEach((it) => {
+      if (it && it.id && Number(it.purchasePrice || 0) > 0) {
+        itemCostMap.set(it.id, Number(it.purchasePrice));
+      }
+    });
 
     const salesBilled = bills.reduce((s, b) => s + Number(b.total || 0), 0);
     const salesCgst = bills.reduce((s, b) => s + Number(b.cgst || 0), 0);
     const salesSgst = bills.reduce((s, b) => s + Number(b.sgst || 0), 0);
 
-    let billCash = 0;
-    let billUpi = 0;
-    let billPaidTotal = 0;
+    // True gross profit margin from items sold in this period (only for lines with known purchase cost)
+    let grossSalesProfit = 0;
+    let costedLines = 0;
     bills.forEach((b) => {
-      const hasSplit = b.cashPaid !== undefined || b.upiPaid !== undefined;
-      const c = hasSplit ? Number(b.cashPaid || 0) : (b.paymentMethod === "Cash" ? Number(b.paidAmount || 0) : 0);
-      const u = hasSplit ? Number(b.upiPaid || 0) : (b.paymentMethod === "UPI" ? Number(b.paidAmount || 0) : 0);
-      billCash += c;
-      billUpi += u;
-      billPaidTotal += Number(b.paidAmount || (c + u) || 0);
+      (b.items || []).forEach((l) => {
+        if (!l) return;
+        const unitCost = Number(l.purchasePrice || (l.itemId ? itemCostMap.get(l.itemId) : 0) || 0);
+        if (unitCost > 0) {
+          costedLines++;
+          grossSalesProfit += (Number(l.price || 0) - unitCost) * Number(l.qty || 0);
+        }
+      });
     });
 
+    // Bill-time payments ONLY (subtract FIFO amounts already tracked on standalone `payments`!)
+    let billCash = 0;
+    let billUpi = 0;
+    let billDirectPaid = 0;
+    let billFifoPaidAll = 0;
+    bills.forEach((b) => {
+      const fifo = Number(b.allocatedFromPayments || 0);
+      const fifoCash = Number(b.fifoCash || 0);
+      const fifoUpi = Number(b.fifoUpi || 0);
+      const hasSplit = b.cashPaid !== undefined || b.upiPaid !== undefined;
+      const c = Math.max(0, (hasSplit ? Number(b.cashPaid || 0) : (b.paymentMethod === "Cash" ? Number(b.paidAmount || 0) : 0)) - fifoCash);
+      const u = Math.max(0, (hasSplit ? Number(b.upiPaid || 0) : (b.paymentMethod === "UPI" ? Number(b.paidAmount || 0) : 0)) - fifoUpi);
+      const totalPaidOnBill = Number(b.paidAmount || (c + u) || 0);
+      const directPaid = Math.max(0, totalPaidOnBill - fifo);
+      billCash += c;
+      billUpi += u;
+      billDirectPaid += directPaid;
+      billFifoPaidAll += fifo;
+    });
+
+    // Standalone payments count on THEIR OWN `payment.date` (cash-drawer accuracy!)
     let custStandalonePaid = 0;
     let custStandaloneCash = 0;
     let custStandaloneUpi = 0;
     let supStandalonePaid = 0;
     payments.forEach((p) => {
-      // Only count unallocated remainder so FIFO-allocated bill payments are NEVER double-counted!
-      const totalAmt = Number(p.amount || 0);
-      const allocated = Number(p.allocatedAmount || 0);
-      const amt = Math.max(0, Math.round((totalAmt - allocated) * 100) / 100);
+      const amt = Number(p.amount || 0);
       if (amt <= 0) return;
       if (p.partyType === "supplier") {
         supStandalonePaid += amt;
@@ -634,16 +662,23 @@
       }
     });
 
-    const salesCollected = Math.round((billPaidTotal + custStandalonePaid) * 100) / 100;
+    const isAllTime = from === "0000-01-01" && to === "9999-12-31";
+    const custOpening = isAllTime ? (st.customers || []).reduce((s, c) => s + Number((c && c.openingBalance) || 0), 0) : 0;
+    const supOpening = isAllTime ? (st.suppliers || []).reduce((s, c) => s + Number((c && c.openingBalance) || 0), 0) : 0;
+
+    const salesCollected = Math.round((billDirectPaid + custStandalonePaid) * 100) / 100;
     const cashCollected = Math.round((billCash + custStandaloneCash) * 100) / 100;
     const upiCollected = Math.round((billUpi + custStandaloneUpi) * 100) / 100;
-    const receivables = Math.max(0, Math.round((salesBilled - salesCollected) * 100) / 100);
+    const receivables = Math.max(0, Math.round((salesBilled + custOpening - salesCollected) * 100) / 100);
 
     const purTotal = purchases.reduce((s, p) => s + Number(p.total || 0), 0);
-    const purBillPaid = purchases.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
-    const purPaid = Math.round((purBillPaid + supStandalonePaid) * 100) / 100;
+    let purDirectPaid = 0;
+    purchases.forEach((p) => {
+      purDirectPaid += Math.max(0, Number(p.paidAmount || 0) - Number(p.allocatedFromPayments || 0));
+    });
+    const purPaid = Math.round((purDirectPaid + supStandalonePaid) * 100) / 100;
     const purGst = purchases.reduce((s, p) => s + Number(p.cgst || 0) + Number(p.sgst || 0), 0);
-    const supplierPayable = Math.max(0, Math.round((purTotal - purPaid) * 100) / 100);
+    const supplierPayable = Math.max(0, Math.round((purTotal + supOpening - purPaid) * 100) / 100);
 
     const expTotal = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
     const netProfitCash = Math.round((salesCollected - purPaid - expTotal) * 100) / 100;
@@ -658,6 +693,8 @@
       cashCollected,
       upiCollected,
       receivables,
+      grossSalesProfit: Math.round(grossSalesProfit * 100) / 100,
+      costedLines,
       salesCgst: Math.round(salesCgst * 100) / 100,
       salesSgst: Math.round(salesSgst * 100) / 100,
       purTotal: Math.round(purTotal * 100) / 100,
@@ -761,19 +798,68 @@
       const nextPaid = Math.round((Number(doc.paidAmount || 0) + take) * 100) / 100;
       const nextDue = Math.max(0, Math.round((Number(doc.total || 0) - nextPaid) * 100) / 100);
       const nextMethod = nextCash > 0 && nextUpi > 0 ? "Split" : nextUpi > 0 ? "UPI" : nextCash > 0 ? "Cash" : (payment.method || "Cash");
+      const nextFifo = Math.round((Number(doc.allocatedFromPayments || 0) + take) * 100) / 100;
+      const nextFifoCash = payment.method === "Cash" ? Math.round((Number(doc.fifoCash || 0) + take) * 100) / 100 : Number(doc.fifoCash || 0);
+      const nextFifoUpi = payment.method === "UPI" ? Math.round((Number(doc.fifoUpi || 0) + take) * 100) / 100 : Number(doc.fifoUpi || 0);
 
       updatedDocs.push({
         ...doc,
         paidAmount: nextPaid,
         cashPaid: nextCash,
         upiPaid: nextUpi,
+        allocatedFromPayments: nextFifo,
+        fifoCash: nextFifoCash,
+        fifoUpi: nextFifoUpi,
         balanceDue: nextDue,
         paymentMethod: nextMethod,
       });
-      allocations.push({ docId: doc.id, docNo: doc[noField] || doc.id, amount: take });
+      allocations.push({ docId: doc.id, docNo: doc[noField] || doc.id, amount: take, method: payment.method || "Cash" });
     }
 
     return { col, updatedDocs, allocatedAmount, allocations };
+  }
+
+  /**
+   * Reverse all previous FIFO allocations of a payment before editing or deleting it.
+   * Eliminates double-counting on Edit Payment AND ghost Paid bills on Delete Payment!
+   */
+  function reversePaymentFromDocs(payment, appState) {
+    const isSup = payment && payment.partyType === "supplier";
+    const col = isSup ? "purchases" : "bills";
+    const allocs = Array.isArray(payment && payment.allocations) ? payment.allocations : [];
+    if (!allocs.length) return { col, updatedDocs: [] };
+    const docs = ((appState && appState[col]) || []);
+    const updatedDocs = [];
+    allocs.forEach((a) => {
+      if (!a || !a.docId || Number(a.amount || 0) <= 0) return;
+      const doc = docs.find((d) => d && d.id === a.docId);
+      if (!doc) return;
+      const take = Number(a.amount || 0);
+      const meth = a.method || payment.method || "Cash";
+      const prevCash = doc.cashPaid !== undefined ? Number(doc.cashPaid || 0) : (doc.paymentMethod === "Cash" ? Number(doc.paidAmount || 0) : 0);
+      const prevUpi = doc.upiPaid !== undefined ? Number(doc.upiPaid || 0) : (doc.paymentMethod === "UPI" ? Number(doc.paidAmount || 0) : 0);
+      const nextCash = meth === "Cash" ? Math.max(0, Math.round((prevCash - take) * 100) / 100) : prevCash;
+      const nextUpi = meth === "UPI" ? Math.max(0, Math.round((prevUpi - take) * 100) / 100) : prevUpi;
+      const nextPaid = Math.max(0, Math.round((Number(doc.paidAmount || 0) - take) * 100) / 100);
+      const nextDue = Math.max(0, Math.round((Number(doc.total || 0) - nextPaid) * 100) / 100);
+      const nextFifo = Math.max(0, Math.round((Number(doc.allocatedFromPayments || 0) - take) * 100) / 100);
+      const nextFifoCash = meth === "Cash" ? Math.max(0, Math.round((Number(doc.fifoCash || 0) - take) * 100) / 100) : Number(doc.fifoCash || 0);
+      const nextFifoUpi = meth === "UPI" ? Math.max(0, Math.round((Number(doc.fifoUpi || 0) - take) * 100) / 100) : Number(doc.fifoUpi || 0);
+      const nextMethod = nextCash > 0 && nextUpi > 0 ? "Split" : nextUpi > 0 ? "UPI" : nextCash > 0 ? "Cash" : (nextPaid > 0 ? "Cash" : "Unpaid");
+
+      updatedDocs.push({
+        ...doc,
+        paidAmount: nextPaid,
+        cashPaid: nextCash,
+        upiPaid: nextUpi,
+        allocatedFromPayments: nextFifo,
+        fifoCash: nextFifoCash,
+        fifoUpi: nextFifoUpi,
+        balanceDue: nextDue,
+        paymentMethod: nextMethod,
+      });
+    });
+    return { col, updatedDocs };
   }
 
   /**
@@ -858,6 +944,7 @@
     sortSearchAlpha,
     computeFinancialSummary,
     allocatePaymentToDocs,
+    reversePaymentFromDocs,
     cleanupPaymentsForDoc,
     computeTaxSplit,
     computeUsageStats,
@@ -1574,14 +1661,29 @@
     const nextDel = { ...state.deletedIds[col] };
     delete nextDel[restored.id];
 
+    // Critical Fix #5: re-apply stock impact when restoring a Bill or Purchase from Recycle Bin!
+    let nextItems = state.items;
+    let changedItems = [];
+    if (col === "bills" && restored.status !== "Cancelled") {
+      const stockRes = applyStockDeltas(state.items, computeStockDeltas(null, restored), ts);
+      nextItems = stockRes.items;
+      changedItems = stockRes.changedItems;
+    } else if (col === "purchases" && restored.status !== "Cancelled") {
+      const stockRes = applyStockDeltas(state.items, computePurchaseStockDeltas(null, restored), ts);
+      nextItems = stockRes.items;
+      changedItems = stockRes.changedItems;
+    }
+
     saveLocal({
       ...state,
       [col]: list,
+      items: col === "items" ? list : nextItems,
       recycleBin: nextBin,
       deletedIds: { ...state.deletedIds, [col]: nextDel },
-      auditLog: addAuditEntry("RESTORE", col, restored.id, `Restored ${entry.label} from Recycle Bin`),
+      auditLog: addAuditEntry("RESTORE", col, restored.id, `Restored ${entry.label} from Recycle Bin${changedItems.length ? " (stock updated)" : ""}`),
     });
     pushRecordToFirestore(col, restored);
+    changedItems.forEach((it) => pushRecordToFirestore("items", it));
     pushConfigToFirestore();
     scheduleSheetsSync();
     return { ok: true, entry };

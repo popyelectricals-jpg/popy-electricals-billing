@@ -18,16 +18,19 @@
 const TAB_DEFS = {
   Bills: {
     headers: [
-      "id", "billNo", "date", "customerName", "customerPhone",
+      "id", "billNo", "date", "customerId", "customerName", "customerPhone",
+      "customerAddress", "customerGstin",
       "itemsSummary", "itemsJson", "subtotal", "discountType",
       "discountValue", "discountAmount", "taxEnabled", "gstRate",
       "cgst", "sgst", "total", "paidAmount", "balanceDue",
+      "commissionType", "commissionValue", "commissionAmount",
       "paymentMethod", "status", "photoUrl", "note", "updatedAt", "deleted",
     ],
   },
   Estimates: {
     headers: [
-      "id", "estimateNo", "date", "customerName", "customerPhone",
+      "id", "estimateNo", "date", "customerId", "customerName", "customerPhone",
+      "customerAddress", "customerGstin", "hidePrices",
       "itemsSummary", "itemsJson", "subtotal", "discountType",
       "discountValue", "discountAmount", "taxEnabled", "gstRate",
       "cgst", "sgst", "total", "status", "convertedBillId",
@@ -36,11 +39,30 @@ const TAB_DEFS = {
   },
   Purchases: {
     headers: [
-      "id", "purchaseNo", "supplierBillNo", "date", "supplierName",
-      "supplierPhone", "itemsSummary", "itemsJson", "subtotal",
+      "id", "purchaseNo", "supplierBillNo", "date", "supplierId", "supplierName",
+      "supplierPhone", "supplierAddress", "supplierGstin",
+      "itemsSummary", "itemsJson", "subtotal",
       "discountType", "discountValue", "discountAmount", "taxEnabled",
       "gstRate", "cgst", "sgst", "total", "paidAmount", "balanceDue",
       "paymentMethod", "status", "photoUrl", "note", "updatedAt", "deleted",
+    ],
+  },
+  Suppliers: {
+    headers: [
+      "id", "name", "phone", "gstin", "address", "category",
+      "openingBalance", "creditLimit", "photoUrl", "note", "updatedAt", "deleted",
+    ],
+  },
+  Customers: {
+    headers: [
+      "id", "name", "phone", "gstin", "address", "type",
+      "openingBalance", "creditLimit", "photoUrl", "note", "updatedAt", "deleted",
+    ],
+  },
+  Payments: {
+    headers: [
+      "id", "date", "partyType", "partyId", "partyName",
+      "amount", "method", "reference", "photoUrl", "note", "updatedAt", "deleted",
     ],
   },
   Items: {
@@ -64,7 +86,8 @@ const TAB_DEFS = {
 
 const NUMERIC_FIELDS = [
   "subtotal", "discountValue", "discountAmount", "gstRate", "cgst", "sgst",
-  "total", "paidAmount", "balanceDue", "mrp", "price", "stock", "lowStock", "amount",
+  "total", "paidAmount", "balanceDue", "mrp", "price", "stock", "lowStock",
+  "amount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
 ];
 
 const MAX_PIN_ATTEMPTS = 8;
@@ -427,6 +450,9 @@ function doPost(e) {
         purchases: mergeTab(ss, "Purchases", payload.purchases || [], deleted.purchases || {}),
         items: mergeTab(ss, "Items", payload.items || [], deleted.items || {}),
         expenses: mergeTab(ss, "Expenses", payload.expenses || [], deleted.expenses || {}),
+        suppliers: mergeTab(ss, "Suppliers", payload.suppliers || [], deleted.suppliers || {}),
+        customers: mergeTab(ss, "Customers", payload.customers || [], deleted.customers || {}),
+        payments: mergeTab(ss, "Payments", payload.payments || [], deleted.payments || {}),
         auditLog: mergeTab(ss, "AuditLog", payload.auditLog || [], {}),
         settings: mergeSettingsTab(ss, payload.settings || null),
         serverTime: new Date().toISOString(),

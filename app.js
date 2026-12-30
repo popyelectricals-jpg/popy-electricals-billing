@@ -513,17 +513,32 @@
   }
 
   // ---------- Views ----------
+  // Theme helper (default: crisp White & Light Red)
+  function applyTheme(mode) {
+    const theme = mode === "dark" ? "dark" : "light";
+    if (theme === "dark") document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("popy_theme", theme); } catch (e) {}
+    const btn = $("#themeToggleBtn");
+    if (btn) btn.textContent = theme === "dark" ? "☀️" : "🌙";
+    const meta = $('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#0b0d11" : "#fbf6f6");
+  }
+  function getCurrentTheme() {
+    try { return localStorage.getItem("popy_theme") === "dark" ? "dark" : "light"; } catch (e) { return "light"; }
+  }
+
   function renderDashboard(state) {
+    const fin = DB.computeFinancialSummary(state);
     const activeBills = state.bills.filter((b) => b.status !== "Cancelled");
-    const activePurchases = state.purchases.filter((p) => p.status !== "Cancelled");
-    const totalIncome = activeBills.reduce((s, b) => s + Number(b.paidAmount || 0), 0);
-    const totalBilled = activeBills.reduce((s, b) => s + Number(b.total || 0), 0);
-    const totalReceivables = activeBills.reduce((s, b) => s + Number(b.balanceDue || 0), 0);
-    const totalPurchases = activePurchases.reduce((s, p) => s + Number(p.total || 0), 0);
-    const supplierPayable = activePurchases.reduce((s, p) => s + Number(p.balanceDue || 0), 0);
-    const totalExpenses = state.expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const cash = activeBills.reduce((s, b) => s + Number(b.cashPaid !== undefined ? b.cashPaid : (b.paymentMethod === "Cash" ? b.paidAmount : 0) || 0), 0);
-    const upi = activeBills.reduce((s, b) => s + Number(b.upiPaid !== undefined ? b.upiPaid : (b.paymentMethod === "UPI" ? b.paidAmount : 0) || 0), 0);
+    const totalIncome = fin.salesCollected;
+    const totalBilled = fin.salesBilled;
+    const totalReceivables = fin.receivables;
+    const totalPurchases = fin.purTotal;
+    const supplierPayable = fin.supplierPayable;
+    const totalExpenses = fin.expTotal;
+    const cash = fin.cashCollected;
+    const upi = fin.upiCollected;
     const reorderList = DB.rankLowStockItems(state.items, state.bills, 30);
 
     return `
@@ -557,7 +572,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card home-all-sections">
         <div class="section-head" style="margin-bottom:8px">
           <h2 style="font-size:15px">All Sections</h2>
         </div>
@@ -687,7 +702,10 @@
 
     if (salesSub === "warranty") {
       return `${subNav}
-        <div class="section-head"><h2>Warranty Lookup</h2></div>
+        <div class="section-head">
+          <h2>Warranty Lookup</h2>
+          <button class="btn btn-primary btn-sm" id="addItemWarBtn" type="button">+ Add Item Warranty</button>
+        </div>
         <div class="search-bar"><input id="warSearchInput" class="input" placeholder="Search phone, bill #, or item…" value="${esc(warSearch)}" /></div>
         <div id="warListWrap">${renderWarrantyListHtml(state)}</div>`;
     }
@@ -768,12 +786,87 @@
       });
     });
     const today = todayStr();
-    return entries.length
+    const catWarItems = DB.sortSearchAlpha(
+      state.items.filter((i) => i.warranty && (!q || String(i.name || "").toLowerCase().includes(q))),
+      q,
+      (i) => i.name
+    );
+    const billedHtml = entries.length
       ? entries.map((w) => {
           const active = w.until && w.until >= today;
           return `<div class="rec-card"><div class="rec-top"><div><div class="rec-title">${esc(w.item)}</div><div class="rec-meta">${esc(w.billNo)} · ${esc(w.customerName || "Walk-in")} ${w.customerPhone ? "· " + esc(w.customerPhone) : ""}</div><div class="muted">Bought: ${esc(w.date)} · Warranty: ${esc(w.warranty)}</div></div><div class="rec-amount"><span class="badge ${active ? "paid" : "unpaid"}">${active ? "Active" : "Expired"}</span><div class="muted">Till ${esc(w.until || "—")}</div></div></div></div>`;
         }).join("")
-      : `<div class="empty-state">No warranty items found. Add warranty (e.g. <code>1y</code>, <code>2y</code>) on items!</div>`;
+      : `<div class="empty-state">No billed warranty items found yet.</div>`;
+
+    const catalogHtml = `
+      <div class="card" style="margin-top:14px">
+        <h3 style="margin:0 0 8px;font-size:15px">Catalog Items With Warranty (${catWarItems.length})</h3>
+        ${catWarItems.length
+          ? catWarItems.map((it) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)">
+                <div><div style="font-weight:700">${esc(it.name)}</div><div class="muted">Price: ${fmtMoney(it.price)}</div></div>
+                <span class="badge info">${esc(it.warranty)}</span>
+              </div>`).join("")
+          : `<div class="muted">Tap <b>+ Add Item Warranty</b> above to assign warranty to any item in your list!</div>`}
+      </div>`;
+    return billedHtml + catalogHtml;
+  }
+
+  function openAddItemWarrantyModal() {
+    let selectedItem = null;
+    openModal(
+      "Add / Update Item Warranty",
+      `
+        <div class="picker-wrap">
+          <label style="font-size:12px;font-weight:600;color:var(--muted);display:block;margin-bottom:4px">Search Item from List</label>
+          <input id="warItemSearch" class="input" placeholder="Type item name (matches 2nd word too)…" autocomplete="off" />
+          <div id="warItemDd" class="picker-dropdown hidden"></div>
+        </div>
+        <div id="warPickedBadge" class="muted" style="margin-bottom:10px">No item selected yet.</div>
+        <div class="chips">
+          ${["", "3m", "6m", "1y", "2y", "3y", "5y"].map((c) => `<button class="chip" data-war-preset="${c}" type="button">${c || "None"}</button>`).join("")}
+        </div>
+        <div class="field"><label>Warranty Duration (e.g. 6m, 1y, 2y)</label><input id="warValInput" class="input" placeholder="e.g. 1y" /></div>
+        <button id="saveWarBtn" class="btn btn-primary" style="width:100%" type="button">Save Warranty to Item</button>
+      `
+    );
+    const inp = $("#warItemSearch");
+    const dd = $("#warItemDd");
+    const showDd = (q) => {
+      const needle = String(q || "").trim().toLowerCase();
+      const matches = DB.sortSearchAlpha(
+        DB.getState().items.filter((i) => !needle || String(i.name || "").toLowerCase().includes(needle)),
+        needle,
+        (i) => i.name
+      );
+      dd.innerHTML = matches.slice(0, 14).map((it) => `
+        <button class="picker-option" data-pick-war="${esc(it.id)}" type="button">
+          <div><div class="picker-opt-name">${esc(it.name)}</div><div class="picker-opt-sub">${it.warranty ? "Current: " + esc(it.warranty) : "No warranty set"}</div></div>
+          <div class="picker-opt-price">${fmtMoney(it.price)}</div>
+        </button>`).join("") || `<div class="picker-option"><span class="muted">No matching items.</span></div>`;
+      dd.classList.remove("hidden");
+      dd.querySelectorAll("[data-pick-war]").forEach((opt) => opt.addEventListener("click", () => {
+        selectedItem = DB.getState().items.find((x) => x.id === opt.dataset.pickWar);
+        if (!selectedItem) return;
+        inp.value = selectedItem.name;
+        $("#warValInput").value = selectedItem.warranty || "";
+        $("#warPickedBadge").innerHTML = `<span class="badge info">Selected: ${esc(selectedItem.name)}</span>`;
+        dd.classList.add("hidden");
+      }));
+    };
+    inp.addEventListener("focus", () => showDd(inp.value));
+    inp.addEventListener("input", () => showDd(inp.value));
+    document.querySelectorAll("[data-war-preset]").forEach((b) => b.addEventListener("click", () => {
+      $("#warValInput").value = b.dataset.warPreset;
+    }));
+    $("#saveWarBtn").addEventListener("click", () => {
+      if (!selectedItem) return showToast("Pick an item first.");
+      const w = $("#warValInput").value.trim();
+      DB.upsertRecord("items", { ...selectedItem, warranty: w }, `Set warranty "${w || "None"}" on ${selectedItem.name}`);
+      closeModal();
+      render();
+      showToast(`Warranty synced to ${selectedItem.name}!`);
+    });
   }
 
   function renderEstListHtml(state) {
@@ -1032,25 +1125,20 @@
 
   function renderReportsTab(state) {
     const [from, to] = getRangeBounds(reportRange);
-    const inRange = (d) => {
-      const ds = String(d || "").slice(0, 10);
-      return ds >= from && ds <= to;
-    };
-    const bills = state.bills.filter((b) => b.status !== "Cancelled" && inRange(b.date));
-    const purchases = state.purchases.filter((p) => p.status !== "Cancelled" && inRange(p.date));
-    const expenses = state.expenses.filter((e) => inRange(e.date));
-
-    const salesBilled = bills.reduce((s, b) => s + Number(b.total || 0), 0);
-    const salesCollected = bills.reduce((s, b) => s + Number(b.paidAmount || 0), 0);
-    const receivables = bills.reduce((s, b) => s + Number(b.balanceDue || 0), 0);
-    const salesCgst = bills.reduce((s, b) => s + Number(b.cgst || 0), 0);
-    const salesSgst = bills.reduce((s, b) => s + Number(b.sgst || 0), 0);
-    const purTotal = purchases.reduce((s, p) => s + Number(p.total || 0), 0);
-    const purPaid = purchases.reduce((s, p) => s + Number(p.paidAmount || 0), 0);
-    const purGst = purchases.reduce((s, p) => s + Number(p.cgst || 0) + Number(p.sgst || 0), 0);
-    const expTotal = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const netProfitCash = salesCollected - purPaid - expTotal;
-    const netProfitBilled = salesBilled - purTotal - expTotal;
+    const fin = DB.computeFinancialSummary(state, from, to);
+    const salesBilled = fin.salesBilled;
+    const salesCollected = fin.salesCollected;
+    const receivables = fin.receivables;
+    const salesCgst = fin.salesCgst;
+    const salesSgst = fin.salesSgst;
+    const purTotal = fin.purTotal;
+    const purGst = fin.purGst;
+    const expTotal = fin.expTotal;
+    const netProfitCash = fin.netProfitCash;
+    const netProfitBilled = fin.netProfitBilled;
+    const bills = { length: fin.billsCount };
+    const purchases = { length: fin.purchasesCount };
+    const expenses = { length: fin.expensesCount };
 
     return `
       <div class="section-head">
@@ -1170,7 +1258,7 @@
           commissionAmount: 0,
           paymentMethod: "Unpaid",
           status: "Active",
-          hidePrices: false,
+          hidePrices: isEst ? Boolean(s.defaultEstimateHidePrices) : false,
           manualTotal: 0,
           photoUrl: "",
           photoUrls: [],
@@ -2112,259 +2200,220 @@
   function openSettings(initialTab) {
     const s = DB.getState().settings || {};
     const status = DB.getStatus();
-    const tab = initialTab === "logs" ? "logs" : "general";
+    const tab = ["business", "sync", "features", "logs"].includes(initialTab) ? initialTab : "business";
+    const logs = DB.getState().auditLog || [];
 
-    if (tab === "logs") {
-      const logs = DB.getState().auditLog || [];
-      openModal(
-        "Settings — Activity Logs",
-        `
-          <div class="subtabs">
-            <button class="subtab-btn" id="setTabGen" type="button">General & Security</button>
-            <button class="subtab-btn active" id="setTabLogs" type="button">Logs (${logs.length})</button>
-          </div>
-          <div class="search-bar">
-            <input id="logSearchInput" class="input" placeholder="Search logs (bill, stock, sync, settings)…" />
-          </div>
-          <div style="display:flex;gap:6px;margin-bottom:8px">
-            <button id="expLogsCsvBtn" class="btn btn-secondary btn-sm" type="button">Export Logs CSV</button>
-          </div>
-          <div id="logsListWrap" style="max-height:52vh;overflow-y:auto"></div>
-        `
-      );
-      const drawLogs = (q) => {
-        const needle = String(q || "").trim().toLowerCase();
-        const filtered = logs.filter((l) =>
-          !needle ||
-          String(l.summary || "").toLowerCase().includes(needle) ||
-          String(l.action || "").toLowerCase().includes(needle) ||
-          String(l.entityType || "").toLowerCase().includes(needle) ||
-          String(l.actor || "").toLowerCase().includes(needle)
-        );
-        $("#logsListWrap").innerHTML = filtered.length
-          ? filtered.slice(0, 150).map((l) => `
-              <div style="padding:8px 0;border-bottom:1px solid var(--border)">
-                <div style="font-weight:700;font-size:13px">${esc(l.summary)}</div>
-                <div class="muted">${esc(new Date(l.timestamp).toLocaleString("en-IN"))} · <b>${esc(l.action)}</b> · ${esc(l.entityType)} · ${esc(l.actor)}</div>
-              </div>`).join("")
-          : `<div class="empty-state">No matching logs.</div>`;
-      };
-      drawLogs("");
-      $("#setTabGen").addEventListener("click", () => openSettings("general"));
-      $("#logSearchInput").addEventListener("input", (e) => drawLogs(e.target.value));
-      $("#expLogsCsvBtn").addEventListener("click", () => {
-        const csv = DB.rowsToCsv(["timestamp", "actor", "action", "entityType", "entityId", "summary"], logs);
-        downloadFile(csv, `popy-logs-${todayStr()}.csv`, "text/csv;charset=utf-8");
-      });
-      return;
-    }
+    const tabsHtml = `
+      <div class="subtabs" style="margin-bottom:14px">
+        <button class="subtab-btn ${tab === "business" ? "active" : ""}" data-set-tab="business" type="button">Business Info</button>
+        <button class="subtab-btn ${tab === "sync" ? "active" : ""}" data-set-tab="sync" type="button">Sync & Security</button>
+        <button class="subtab-btn ${tab === "features" ? "active" : ""}" data-set-tab="features" type="button">Features</button>
+        <button class="subtab-btn ${tab === "logs" ? "active" : ""}" data-set-tab="logs" type="button">Logs (${logs.length})</button>
+      </div>`;
 
-    openModal(
-      "Settings & Security",
-      `
-        <div class="subtabs">
-          <button class="subtab-btn active" id="setTabGen" type="button">General & Security</button>
-          <button class="subtab-btn" id="setTabLogs" type="button">Logs (${(DB.getState().auditLog || []).length})</button>
-        </div>
+    let body = tabsHtml;
+    if (tab === "business") {
+      body += `
         <div class="field"><label>Business Name</label><input id="setBizName" class="input" value="${esc(s.businessName)}" /></div>
         <div class="field"><label>Address</label><input id="setAddr" class="input" value="${esc(s.address)}" /></div>
-        <div class="field"><label>Phones</label><input id="setPhones" class="input" value="${esc((s.phones || []).join(", "))}" /></div>
+        <div class="field"><label>Phones (comma separated)</label><input id="setPhones" class="input" value="${esc((s.phones || []).join(", "))}" /></div>
+        <div class="row-2">
+          <div class="field"><label>Business Email</label><input id="setBizEmail" class="input" type="email" value="${esc(s.businessEmail || "")}" /></div>
+          <div class="field"><label>Website / Instagram</label><input id="setBizWeb" class="input" value="${esc(s.businessWebsite || "")}" /></div>
+        </div>
         <div class="row-3">
-          <div class="field"><label>Bill Pfx</label><input id="setBillPfx" class="input" value="${esc(s.billPrefix || "PE")}" /></div>
-          <div class="field"><label>Est. Pfx</label><input id="setEstPfx" class="input" value="${esc(s.estimatePrefix || "EST")}" /></div>
-          <div class="field"><label>Pur. Pfx</label><input id="setPurPfx" class="input" value="${esc(s.purchasePrefix || "PUR")}" /></div>
+          <div class="field"><label>Bill Prefix</label><input id="setBillPfx" class="input" value="${esc(s.billPrefix || "PE")}" /></div>
+          <div class="field"><label>Est. Prefix</label><input id="setEstPfx" class="input" value="${esc(s.estimatePrefix || "EST")}" /></div>
+          <div class="field"><label>Pur. Prefix</label><input id="setPurPfx" class="input" value="${esc(s.purchasePrefix || "PUR")}" /></div>
         </div>
         <div class="switch-row">
-          <div><div style="font-weight:700;font-size:13px">Default GST On</div></div>
-          <div style="display:flex;align-items:center;gap:8px"><input id="setGstRate" class="input" style="width:64px;min-height:35px" type="number" value="${s.gstRate || 18}"/><input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/></div>
+          <div><div style="font-weight:700;font-size:13px">Default GST On New Bills</div></div>
+          <div style="display:flex;align-items:center;gap:8px"><input id="setGstRate" class="input" style="width:66px;min-height:35px" type="number" value="${s.gstRate || 18}"/><input id="setTaxOn" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.taxEnabled ? "checked" : ""}/></div>
         </div>
-        <div class="field"><label>Business Email</label><input id="setBizEmail" class="input" type="email" value="${esc(s.businessEmail || "")}" /></div>
-        <div class="field"><label>Website / Instagram (optional)</label><input id="setBizWeb" class="input" value="${esc(s.businessWebsite || "")}" /></div>
-        <div class="field"><label>Bill Regards (Sale Invoices)</label><textarea id="setBillReg" class="textarea">${esc(s.billRegards || s.defaultNote || "")}</textarea></div>
-        <div class="field"><label>Estimate Regards (Inquiries)</label><textarea id="setEstReg" class="textarea">${esc(s.estimateRegards || "Thank you for inquiring with POPY ELECTRICALS. Looking forward to serving you!")}</textarea></div>
-        <div class="field"><label>Payment Receipt Regards</label><textarea id="setRecReg" class="textarea">${esc(s.receiptRegards || "Thank you for your payment! Received with thanks.")}</textarea></div>
-        <div class="field"><label>Purchase Bill Default Note</label><textarea id="setPurNote" class="textarea">${esc(s.purchaseNote || "")}</textarea></div>
-        <div class="field"><label>GSTIN (optional — shown on A4 & HD Receipt)</label><input id="setGstin" class="input" placeholder="e.g. 32ABCDE1234F1Z5" value="${esc(s.gstin || "")}" /></div>
-        <div class="field"><label>Invoice Terms & Conditions</label><textarea id="setTerms" class="textarea">${esc(s.termsText || "")}</textarea></div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
-        <h4 style="margin:0 0 8px">Feature Toggles</h4>
-        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Credit Limit Warning</div></div><input id="togCredit" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCreditLimitWarning !== false ? "checked" : ""}/></div>
-        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Last-Sold Price Memory</div></div><input id="togLastPrice" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableLastPriceMemory !== false ? "checked" : ""}/></div>
-        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Electrician Commission Tracker</div></div><input id="togComm" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCommissionTracker !== false ? "checked" : ""}/></div>
-        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Statement HD PNG Share</div></div><input id="togStmt" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableStatementShare !== false ? "checked" : ""}/></div>
-        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Standalone Payment Receipt PNG</div></div><input id="togPayRec" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enablePaymentReceipt !== false ? "checked" : ""}/></div>
         <div class="row-2">
-          <div class="field"><label>UPI ID</label><input id="setUpiId" class="input" value="${esc(s.upiId || "")}" /></div>
-          <div class="field"><label>UPI Payee</label><input id="setUpiName" class="input" value="${esc(s.upiName || "")}" /></div>
+          <div class="field"><label>GSTIN (optional)</label><input id="setGstin" class="input" value="${esc(s.gstin || "")}" /></div>
+          <div class="field"><label>Default Low-Stock Alert</label><input id="setDefLow" class="input" type="number" value="${s.defaultLowStock || 5}" /></div>
+        </div>
+        <div class="row-2">
+          <div class="field"><label>UPI ID</label><input id="setUpiId" class="input" placeholder="name@upi" value="${esc(s.upiId || "")}" /></div>
+          <div class="field"><label>UPI Payee Name</label><input id="setUpiName" class="input" value="${esc(s.upiName || "")}" /></div>
         </div>
         <div class="field"><label>Google Review Link</label><input id="setReview" class="input" value="${esc(s.googleReviewUrl || "")}" /></div>
-        <div class="field"><label>Apps Script URL (/exec)</label><input id="setGsUrl" class="input" value="${esc(s.sheetsWebAppUrl || (CFG.googleSheets && CFG.googleSheets.webAppUrl) || "")}" /></div>
-        <div class="field"><label>Sheets TEAM_PIN (local)</label><input id="setGsPin" class="input" type="password" placeholder="Leave blank to keep" /></div>
-        <button id="saveSettingsBtn" class="btn btn-primary" style="width:100%;margin-bottom:14px" type="button">Save & Sync Settings</button>
-
-        <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
-        <h4 style="margin:0 0 8px">Change Device Lock PIN</h4>
-        <div class="row-2">
-          <input id="chgOldPin" class="input" type="password" inputmode="numeric" placeholder="Current PIN" />
-          <input id="chgNewPin" class="input" type="password" inputmode="numeric" placeholder="New PIN (4+)" />
+        <div class="field"><label>Bill Regards (Sale Invoices)</label><textarea id="setBillReg" class="textarea">${esc(s.billRegards || s.defaultNote || "")}</textarea></div>
+        <div class="field"><label>Estimate Regards (Inquiries)</label><textarea id="setEstReg" class="textarea">${esc(s.estimateRegards || "")}</textarea></div>
+        <div class="field"><label>Payment Receipt Regards</label><textarea id="setRecReg" class="textarea">${esc(s.receiptRegards || "")}</textarea></div>
+        <div class="field"><label>Purchase Bill Default Note</label><textarea id="setPurNote" class="textarea">${esc(s.purchaseNote || "")}</textarea></div>
+        <div class="field"><label>Invoice Terms & Conditions</label><textarea id="setTerms" class="textarea">${esc(s.termsText || "")}</textarea></div>
+        <button id="saveBizBtn" class="btn btn-primary" style="width:100%" type="button">Save & Sync Business Info</button>
+      `;
+    } else if (tab === "features") {
+      const isDark = getCurrentTheme() === "dark";
+      body += `
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Dark Mode Theme</div><div class="muted">Off = White & Light Red showroom theme</div></div><input id="togTheme" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${isDark ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Credit Limit Warning</div><div class="muted">Alert when buyer reaches credit limit</div></div><input id="togCredit" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCreditLimitWarning !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Last-Sold Price Memory</div><div class="muted">Auto-suggest last rate sold to repeat buyer</div></div><input id="togLastPrice" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableLastPriceMemory !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Electrician Commission Tracker</div><div class="muted">Track referral % or ₹ on contractor bills</div></div><input id="togComm" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableCommissionTracker !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Statement HD PNG Share</div><div class="muted">Shareable account statement images</div></div><input id="togStmt" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableStatementShare !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Standalone Payment Receipt PNG</div><div class="muted">Auto-generate receipt when payment is logged</div></div><input id="togPayRec" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enablePaymentReceipt !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Hide Unit Prices on New Estimates</div><div class="muted">Default anti-competitor mode (Name + Qty + Total only)</div></div><input id="togEstHide" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.defaultEstimateHidePrices ? "checked" : ""}/></div>
+        <button id="saveFeatBtn" class="btn btn-primary" style="width:100%;margin-top:8px" type="button">Save Feature Toggles</button>
+      `;
+    } else if (tab === "logs") {
+      body += `
+        <div class="search-bar"><input id="logSearchInput" class="input" placeholder="Search logs (bill, stock, sync, payment)…" /></div>
+        <button id="expLogsCsvBtn" class="btn btn-secondary btn-sm" style="margin-bottom:8px" type="button">Export Logs CSV</button>
+        <div id="logsListWrap" style="max-height:52vh;overflow-y:auto"></div>
+      `;
+    } else {
+      body += `
+        <div class="card" style="background:var(--bg);margin-bottom:10px">
+          <div><b>Firebase:</b> ${status.firebaseConnected ? "Connected" : esc(status.firebaseError || "Offline / Not signed in")}</div>
+          <div><b>Google Sheets:</b> ${status.sheetsConnected ? "Synced" : esc(status.sheetsError || "Not synced")}</div>
         </div>
-        <button id="chgPinBtn" class="btn btn-secondary btn-sm" style="margin-top:8px;margin-bottom:14px" type="button">Update Lock PIN</button>
+        <div class="field"><label>Apps Script Web App URL (/exec)</label><input id="setGsUrl" class="input" value="${esc(s.sheetsWebAppUrl || (CFG.googleSheets && CFG.googleSheets.webAppUrl) || "")}" /></div>
+        <div class="field"><label>Sheets TEAM_PIN (saves to private Firestore Vault for owner)</label><input id="setGsPin" class="input" type="password" placeholder="Leave blank to keep" /></div>
+        <button id="saveSyncBtn" class="btn btn-primary" style="width:100%;margin-bottom:12px" type="button">Save Sync Config</button>
 
-        ${
-          DB.isAdminUser()
-            ? `<hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
-               <h4 style="margin:0 0 6px">Team Access (Owner Only)</h4>
-               <p class="muted" style="margin:0 0 8px">Add staff accounts or 1-tap Disable to instantly kill access — no code editing needed.</p>
-               <div class="field"><input id="newStaffName" class="input" placeholder="Staff Name (optional)" /></div>
-               <div class="row-2" style="margin-bottom:8px">
-                 <input id="newStaffEmail" class="input" type="email" placeholder="staff@email.com" />
-                 <input id="newStaffPass" class="input" type="password" placeholder="Password (6+)" />
-               </div>
-               <button id="addStaffBtn" class="btn btn-navy btn-sm" style="margin-bottom:10px" type="button">+ Add Staff User</button>
-               <div id="staffListWrap" class="muted">Loading team list…</div>`
-            : ""
-        }
+        <h4 style="margin:10px 0 6px">Change Device Lock PIN</h4>
+        <div class="row-2"><input id="chgOldPin" class="input" type="password" inputmode="numeric" placeholder="Current PIN" /><input id="chgNewPin" class="input" type="password" inputmode="numeric" placeholder="New PIN (4+)" /></div>
+        <button id="chgPinBtn" class="btn btn-secondary btn-sm" style="margin-top:8px;margin-bottom:12px" type="button">Update Lock PIN</button>
+
+        ${DB.isAdminUser() ? `
+          <hr style="border:none;border-top:1px solid var(--border);margin:10px 0"/>
+          <h4 style="margin:0 0 6px">Team Access (Owner Only)</h4>
+          <div class="field"><input id="newStaffName" class="input" placeholder="Staff Name (optional)" /></div>
+          <div class="row-2" style="margin-bottom:8px"><input id="newStaffEmail" class="input" type="email" placeholder="staff@email.com" /><input id="newStaffPass" class="input" type="password" placeholder="Password (6+)" /></div>
+          <button id="addStaffBtn" class="btn btn-navy btn-sm" style="margin-bottom:8px" type="button">+ Add Staff User</button>
+          <div id="staffListWrap" class="muted">Loading team list…</div>
+        ` : ""}
 
         <hr style="border:none;border-top:1px solid var(--border);margin:12px 0"/>
+        <div class="muted" style="margin-bottom:6px"><b>Export / Backup Data</b></div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
           <button id="expBillsCsv" class="btn btn-secondary btn-sm" type="button">Bills CSV</button>
           <button id="expPurCsv" class="btn btn-secondary btn-sm" type="button">Purchases CSV</button>
           <button id="expItemsCsv" class="btn btn-secondary btn-sm" type="button">Items CSV</button>
           <button id="expExpCsv" class="btn btn-secondary btn-sm" type="button">Expenses CSV</button>
+          <button id="expCustCsv" class="btn btn-secondary btn-sm" type="button">Buyers CSV</button>
+          <button id="expSupCsv" class="btn btn-secondary btn-sm" type="button">Suppliers CSV</button>
+          <button id="expPayCsv" class="btn btn-secondary btn-sm" type="button">Payments CSV</button>
           <button id="expJsonBtn" class="btn btn-secondary btn-sm" type="button">JSON Backup</button>
           <label class="btn btn-navy btn-sm" style="cursor:pointer">JSON Restore<input id="impJsonInput" type="file" accept=".json" hidden/></label>
         </div>
         <div class="row-2">
-          <button id="lockAppBtn" class="btn btn-secondary btn-sm" type="button">Lock Now</button>
+          <button id="lockAppBtn" class="btn btn-secondary btn-sm" type="button">Lock Counter</button>
           <button id="settingsAuthBtn" class="btn btn-danger btn-sm" type="button">${status.userEmail ? "Sign Out Cloud" : "Cloud Login"}</button>
         </div>
-      `
+      `;
+    }
+
+    openModal("Settings", body);
+
+    document.querySelectorAll("[data-set-tab]").forEach((b) =>
+      b.addEventListener("click", () => openSettings(b.dataset.setTab))
     );
 
-    if ($("#setTabLogs")) {
-      $("#setTabLogs").addEventListener("click", () => openSettings("logs"));
-    }
-
-    $("#saveSettingsBtn").addEventListener("click", async () => {
-      const gsPin = $("#setGsPin").value.trim();
-      if (gsPin) await DB.saveTeamPinToVault(gsPin);
-      DB.updateSettings({
-        businessName: $("#setBizName").value.trim() || "POPY ELECTRICALS",
-        address: $("#setAddr").value.trim(),
-        phones: $("#setPhones").value.split(",").map((x) => x.trim()).filter(Boolean),
-        billPrefix: $("#setBillPfx").value.trim() || "PE",
-        estimatePrefix: $("#setEstPfx").value.trim() || "EST",
-        purchasePrefix: $("#setPurPfx").value.trim() || "PUR",
-        taxEnabled: $("#setTaxOn").checked,
-        gstRate: Number($("#setGstRate").value || 18),
-        defaultNote: $("#setBillReg").value,
-        billRegards: $("#setBillReg").value,
-        estimateRegards: $("#setEstReg").value,
-        receiptRegards: $("#setRecReg").value,
-        purchaseNote: $("#setPurNote").value,
-        businessEmail: $("#setBizEmail").value.trim(),
-        businessWebsite: $("#setBizWeb").value.trim(),
-        gstin: $("#setGstin").value.trim().toUpperCase(),
-        termsText: $("#setTerms").value.trim(),
-        enableCreditLimitWarning: $("#togCredit").checked,
-        enableLastPriceMemory: $("#togLastPrice").checked,
-        enableCommissionTracker: $("#togComm").checked,
-        enableStatementShare: $("#togStmt").checked,
-        enablePaymentReceipt: $("#togPayRec").checked,
-        upiId: $("#setUpiId").value.trim(),
-        upiName: $("#setUpiName").value.trim(),
-        googleReviewUrl: $("#setReview").value.trim(),
-        sheetsWebAppUrl: $("#setGsUrl").value.trim(),
-      });
-      closeModal();
-      showToast("Settings saved & synced!");
-    });
-
-    $("#chgPinBtn").addEventListener("click", async () => {
-      const res = await DB.changeLocalDevicePin($("#chgOldPin").value, $("#chgNewPin").value);
-      if (res.ok) {
-        $("#chgOldPin").value = "";
-        $("#chgNewPin").value = "";
-        showToast("Device Lock PIN updated!");
-      } else showToast(res.error);
-    });
-
-    if (DB.isAdminUser()) {
-      const loadStaff = async () => {
-        const wrap = $("#staffListWrap");
-        if (!wrap) return;
-        try {
-          const users = await DB.listAllowedUsers();
-          wrap.innerHTML = users.length
-            ? users.map((u) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)">
-                  <div>
-                    <div style="font-weight:700;color:var(--text);font-size:13px">${esc(u.name || u.email)}</div>
-                    <div class="muted">${esc(u.email)} · ${u.active ? '<span style="color:#4ade80">Active</span>' : '<span style="color:#fca5a5">Blocked</span>'}</div>
-                  </div>
-                  <button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button>
-                </div>`).join("")
-            : `<div class="muted">No staff added yet.</div>`;
-          wrap.querySelectorAll("[data-toggle-staff]").forEach((btn) =>
-            btn.addEventListener("click", async () => {
-              const res = await DB.setStaffActive(btn.dataset.toggleStaff, btn.dataset.nextActive === "1");
-              showToast(res.ok ? "Access updated immediately!" : res.error);
-              loadStaff();
-            })
-          );
-        } catch (e) {
-          wrap.textContent = "Could not load team list (publish updated firestore.rules first).";
-        }
-      };
-      loadStaff();
-      $("#addStaffBtn").addEventListener("click", async () => {
-        const email = $("#newStaffEmail").value.trim();
-        const pass = $("#newStaffPass").value;
-        const name = $("#newStaffName").value.trim();
-        const btn = $("#addStaffBtn");
-        btn.disabled = true;
-        btn.textContent = "Adding…";
-        const res = await DB.addStaffUser(email, pass, name);
-        btn.disabled = false;
-        btn.textContent = "+ Add Staff User";
-        if (res.ok) {
-          $("#newStaffName").value = "";
-          $("#newStaffEmail").value = "";
-          $("#newStaffPass").value = "";
-          showToast(`Added ${email}!`);
-          loadStaff();
-        } else showToast(res.error);
-      });
-    }
-
-    $("#expBillsCsv").addEventListener("click", () => downloadFile(DB.exportBillsCsv(), `popy-bills-${todayStr()}.csv`, "text/csv;charset=utf-8"));
-    $("#expPurCsv").addEventListener("click", () => downloadFile(DB.exportPurchasesCsv(), `popy-purchases-${todayStr()}.csv`, "text/csv;charset=utf-8"));
-    $("#expItemsCsv").addEventListener("click", () => downloadFile(DB.exportItemsCsv(), `popy-items-${todayStr()}.csv`, "text/csv;charset=utf-8"));
-    $("#expExpCsv").addEventListener("click", () => downloadFile(DB.exportExpensesCsv(), `popy-expenses-${todayStr()}.csv`, "text/csv;charset=utf-8"));
-    $("#expJsonBtn").addEventListener("click", () => downloadFile(DB.exportJson(), `popy-backup-${todayStr()}.json`, "application/json"));
-    $("#impJsonInput").addEventListener("change", async (e) => {
-      const f = e.target.files && e.target.files[0];
-      if (!f) return;
-      try {
-        await DB.restoreFromJson(JSON.parse(await f.text()));
+    if (tab === "business") {
+      $("#saveBizBtn").addEventListener("click", () => {
+        DB.updateSettings({
+          businessName: $("#setBizName").value.trim() || "POPY ELECTRICALS",
+          address: $("#setAddr").value.trim(),
+          phones: $("#setPhones").value.split(",").map((x) => x.trim()).filter(Boolean),
+          businessEmail: $("#setBizEmail").value.trim(),
+          businessWebsite: $("#setBizWeb").value.trim(),
+          billPrefix: $("#setBillPfx").value.trim() || "PE",
+          estimatePrefix: $("#setEstPfx").value.trim() || "EST",
+          purchasePrefix: $("#setPurPfx").value.trim() || "PUR",
+          taxEnabled: $("#setTaxOn").checked,
+          gstRate: Number($("#setGstRate").value || 18),
+          gstin: $("#setGstin").value.trim().toUpperCase(),
+          defaultLowStock: Number($("#setDefLow").value || 5),
+          upiId: $("#setUpiId").value.trim(),
+          upiName: $("#setUpiName").value.trim(),
+          googleReviewUrl: $("#setReview").value.trim(),
+          defaultNote: $("#setBillReg").value,
+          billRegards: $("#setBillReg").value,
+          estimateRegards: $("#setEstReg").value,
+          receiptRegards: $("#setRecReg").value,
+          purchaseNote: $("#setPurNote").value,
+          termsText: $("#setTerms").value.trim(),
+        });
         closeModal();
-        showToast("JSON restored, merged & synced!");
-      } catch (err) {
-        showToast("Invalid JSON file.");
+        showToast("Business info saved & synced!");
+      });
+    } else if (tab === "features") {
+      $("#togTheme").addEventListener("change", (e) => applyTheme(e.target.checked ? "dark" : "light"));
+      $("#saveFeatBtn").addEventListener("click", () => {
+        DB.updateSettings({
+          enableCreditLimitWarning: $("#togCredit").checked,
+          enableLastPriceMemory: $("#togLastPrice").checked,
+          enableCommissionTracker: $("#togComm").checked,
+          enableStatementShare: $("#togStmt").checked,
+          enablePaymentReceipt: $("#togPayRec").checked,
+          defaultEstimateHidePrices: $("#togEstHide").checked,
+        });
+        closeModal();
+        showToast("Feature toggles saved!");
+      });
+    } else if (tab === "logs") {
+      const drawLogs = (q) => {
+        const needle = String(q || "").trim().toLowerCase();
+        const filtered = logs.filter((l) => !needle || String(l.summary || "").toLowerCase().includes(needle) || String(l.action || "").toLowerCase().includes(needle) || String(l.entityType || "").toLowerCase().includes(needle));
+        $("#logsListWrap").innerHTML = filtered.length
+          ? filtered.slice(0, 150).map((l) => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-weight:700;font-size:13px">${esc(l.summary)}</div><div class="muted">${esc(new Date(l.timestamp).toLocaleString("en-IN"))} · <b>${esc(l.action)}</b> · ${esc(l.entityType)}</div></div>`).join("")
+          : `<div class="empty-state">No matching logs.</div>`;
+      };
+      drawLogs("");
+      $("#logSearchInput").addEventListener("input", (e) => drawLogs(e.target.value));
+      $("#expLogsCsvBtn").addEventListener("click", () => downloadFile(DB.rowsToCsv(["timestamp", "actor", "action", "entityType", "entityId", "summary"], logs), `popy-logs-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+    } else {
+      $("#saveSyncBtn").addEventListener("click", async () => {
+        const pin = $("#setGsPin").value.trim();
+        if (pin) await DB.saveTeamPinToVault(pin);
+        DB.updateSettings({ sheetsWebAppUrl: $("#setGsUrl").value.trim() });
+        showToast("Sync settings saved!");
+      });
+      $("#chgPinBtn").addEventListener("click", async () => {
+        const res = await DB.changeLocalDevicePin($("#chgOldPin").value, $("#chgNewPin").value);
+        if (res.ok) { $("#chgOldPin").value = ""; $("#chgNewPin").value = ""; showToast("Device Lock PIN updated!"); }
+        else showToast(res.error);
+      });
+      if (DB.isAdminUser()) {
+        const loadStaff = async () => {
+          const wrap = $("#staffListWrap");
+          if (!wrap) return;
+          try {
+            const users = await DB.listAllowedUsers();
+            wrap.innerHTML = users.length ? users.map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)"><div><div style="font-weight:700;font-size:13px">${esc(u.name || u.email)}</div><div class="muted">${esc(u.email)} · ${u.active ? "Active" : "Blocked"}</div></div><button class="btn ${u.active ? "btn-danger" : "btn-ok"} btn-sm" data-toggle-staff="${esc(u.email)}" data-next-active="${u.active ? "0" : "1"}" type="button">${u.active ? "Kill Access" : "Enable"}</button></div>`).join("") : "No staff added yet.";
+            wrap.querySelectorAll("[data-toggle-staff]").forEach((btn) => btn.addEventListener("click", async () => {
+              const r = await DB.setStaffActive(btn.dataset.toggleStaff, btn.dataset.nextActive === "1");
+              showToast(r.ok ? "Access updated!" : r.error); loadStaff();
+            }));
+          } catch (e) { wrap.textContent = "Publish firestore.rules to manage team."; }
+        };
+        loadStaff();
+        $("#addStaffBtn").addEventListener("click", async () => {
+          const r = await DB.addStaffUser($("#newStaffEmail").value.trim(), $("#newStaffPass").value, $("#newStaffName").value.trim());
+          showToast(r.ok ? "Staff added!" : r.error);
+          if (r.ok) { $("#newStaffName").value = ""; $("#newStaffEmail").value = ""; $("#newStaffPass").value = ""; loadStaff(); }
+        });
       }
-    });
-    $("#lockAppBtn").addEventListener("click", () => {
-      unlockedSession = false;
-      closeModal();
-      showGate();
-    });
-    $("#settingsAuthBtn").addEventListener("click", async () => {
-      if (status.userEmail) await DB.signOutUser();
-      unlockedSession = false;
-      offlineBypass = false;
-      closeModal();
-      showGate();
-    });
+      $("#expBillsCsv").addEventListener("click", () => downloadFile(DB.exportBillsCsv(), `popy-bills-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expPurCsv").addEventListener("click", () => downloadFile(DB.exportPurchasesCsv(), `popy-purchases-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expItemsCsv").addEventListener("click", () => downloadFile(DB.exportItemsCsv(), `popy-items-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expExpCsv").addEventListener("click", () => downloadFile(DB.exportExpensesCsv(), `popy-expenses-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expCustCsv").addEventListener("click", () => downloadFile(DB.exportCustomersCsv(), `popy-buyers-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expSupCsv").addEventListener("click", () => downloadFile(DB.exportSuppliersCsv(), `popy-suppliers-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expPayCsv").addEventListener("click", () => downloadFile(DB.exportPaymentsCsv(), `popy-payments-${todayStr()}.csv`, "text/csv;charset=utf-8"));
+      $("#expJsonBtn").addEventListener("click", () => downloadFile(DB.exportJson(), `popy-backup-${todayStr()}.json`, "application/json"));
+      $("#impJsonInput").addEventListener("change", async (e) => {
+        const f = e.target.files && e.target.files[0]; if (!f) return;
+        try { await DB.restoreFromJson(JSON.parse(await f.text())); closeModal(); showToast("JSON restored & synced!"); }
+        catch (err) { showToast("Invalid JSON file."); }
+      });
+      $("#lockAppBtn").addEventListener("click", () => { unlockedSession = false; closeModal(); showGate(); });
+      $("#settingsAuthBtn").addEventListener("click", async () => { if (status.userEmail) await DB.signOutUser(); unlockedSession = false; offlineBypass = false; closeModal(); showGate(); });
+    }
   }
 
   // ---------- Main Render & Binding ----------
@@ -2531,6 +2580,7 @@
 
     // Sales
     on("#newBillBtn", "click", () => openDocEditor("bill"));
+    on("#addItemWarBtn", "click", openAddItemWarrantyModal);
     on("#newEstBtn", "click", () => openDocEditor("estimate"));
     on("#auditLogBtn", "click", openAuditLog);
     on("#billSortSelect", "change", (e) => { billSort = e.target.value; render(); });
@@ -2604,6 +2654,10 @@
         render();
       })
     );
+    applyTheme(getCurrentTheme());
+    $("#themeToggleBtn").addEventListener("click", () => {
+      applyTheme(getCurrentTheme() === "dark" ? "light" : "dark");
+    });
     $("#settingsBtn").addEventListener("click", openSettings);
     $("#statusPill").addEventListener("click", openSyncHealthModal);
     $("#refreshBtn").addEventListener("click", async () => {

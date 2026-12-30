@@ -8,6 +8,8 @@
   const CRM = window.POPY_CRM;
   const CFG = window.POPY_CONFIG || {};
   let buyerFilter = "all"; // all | due
+let supFilter = "all"; // all | due
+let itemPageLimit = 40;
   const crmCtx = () => ({
     openModal,
     closeModal,
@@ -323,22 +325,30 @@
     `;
     openModal._onClose = onClose || null;
     let downOnBackdrop = false;
-    $("#modalCloseBtn").addEventListener("click", closeModal);
+    const guardedClose = () => {
+      if (typeof openModal._confirmClose === "function") {
+        const msg = openModal._confirmClose();
+        if (msg && !confirm(msg)) return;
+      }
+      closeModal();
+    };
+    $("#modalCloseBtn").addEventListener("click", guardedClose);
     $("#modalBackdrop").addEventListener("mousedown", (e) => { downOnBackdrop = e.target.id === "modalBackdrop"; });
     $("#modalBackdrop").addEventListener("click", (e) => {
-      if (downOnBackdrop && e.target.id === "modalBackdrop") closeModal();
+      if (downOnBackdrop && e.target.id === "modalBackdrop") guardedClose();
       downOnBackdrop = false;
     });
     document.body.style.overflow = "hidden";
     if (openModal._esc) document.removeEventListener("keydown", openModal._esc);
     openModal._esc = (e) => {
-      if (e.key === "Escape" && $("#modalBackdrop")) closeModal();
+      if (e.key === "Escape" && $("#modalBackdrop")) guardedClose();
     };
     document.addEventListener("keydown", openModal._esc);
   }
   function closeModal() {
     $("#modalRoot").innerHTML = "";
     document.body.style.overflow = "";
+    openModal._confirmClose = null;
     if (openModal._esc) {
       document.removeEventListener("keydown", openModal._esc);
       openModal._esc = null;
@@ -650,6 +660,24 @@
       </div>
 
       ${
+        (DB.getState().settings || {}).enableGallaClose
+          ? (() => {
+              const cashExp = state.expenses.filter((e) => String(e.date || "").slice(0, 10) === today && e.paymentMethod === "Cash").reduce((s, e) => s + Number(e.amount || 0), 0);
+              const cashPur = state.purchases.filter((p) => p.status !== "Cancelled" && String(p.date || "").slice(0, 10) === today).reduce((s, p) => s + Number(p.cashPaid || 0), 0);
+              const expected = Math.round((todayFin.cashCollected - cashExp - cashPur) * 100) / 100;
+              return `<div class="card">
+                <div class="section-head" style="margin-bottom:6px"><h2 style="font-size:15px">💵 Today's Cash / Galla Close</h2></div>
+                <div class="summary-row">
+                  <div class="mini-stat"><div class="lbl">Cash In</div><div class="val" style="color:var(--ok)">${fmtMoney(todayFin.cashCollected)}</div></div>
+                  <div class="mini-stat"><div class="lbl">Cash Out</div><div class="val" style="color:var(--warn)">${fmtMoney(cashExp + cashPur)}</div></div>
+                  <div class="mini-stat"><div class="lbl">Expected Drawer</div><div class="val">${fmtMoney(expected)}</div></div>
+                </div>
+              </div>`;
+            })()
+          : ""
+      }
+
+      ${
         reorderList.length
           ? `<div class="card">
                <div class="section-head" style="margin-bottom:8px">
@@ -753,6 +781,7 @@
             <button class="btn btn-secondary btn-sm" data-receipt-bill="${esc(b.id)}" type="button">Receipt PNG</button>
             <button class="btn btn-secondary btn-sm" data-print-bill="${esc(b.id)}" type="button">A4 Print</button>
             <button class="btn btn-secondary btn-sm" data-edit-bill="${esc(b.id)}" type="button">Edit</button>
+          <button class="btn btn-secondary btn-sm" data-dup-bill="${esc(b.id)}" type="button">Duplicate</button>
             ${b.status !== "Cancelled" ? `<button class="btn btn-secondary btn-sm" data-cancel-bill="${esc(b.id)}" type="button">Cancel</button>` : ""}
             <button class="btn btn-danger btn-sm" data-delete-bill="${esc(b.id)}" type="button">Delete</button>
           </div>
@@ -968,6 +997,7 @@
           <button class="btn btn-secondary btn-sm" data-receipt-est="${esc(e.id)}" type="button">Receipt PNG</button>
           <button class="btn btn-secondary btn-sm" data-print-est="${esc(e.id)}" type="button">A4 Print</button>
           <button class="btn btn-secondary btn-sm" data-edit-est="${esc(e.id)}" type="button">Edit</button>
+          <button class="btn btn-secondary btn-sm" data-dup-est="${esc(e.id)}" type="button">Duplicate</button>
           <button class="btn btn-danger btn-sm" data-delete-est="${esc(e.id)}" type="button">Delete</button>
         </div>
       </div>`).join("");
@@ -982,6 +1012,7 @@
         .map((p) => ({ party: p, ledger: DB.computePartyLedger(p, partyType, state) }))
         .filter(({ party, ledger }) => {
           if (!isSup && buyerFilter === "due" && ledger.balanceDue <= 0) return false;
+          if (isSup && supFilter === "due" && ledger.balanceDue <= 0) return false;
           if (!q) return true;
           return String(party.name || "").toLowerCase().includes(q) || String(party.phone || "").toLowerCase().includes(q) || String(party.gstin || "").toLowerCase().includes(q);
         }),
@@ -1054,7 +1085,9 @@
       (i) => i.name
     );
     if (!list.length) return `<div class="empty-state">No items found. Tap <b>+ Add Item</b>, <b>Sync Sheet</b>, or <b>Load Starters</b>.</div>`;
-    return list.map((it) => {
+    const visible = list.slice(0, itemPageLimit);
+    const moreCount = list.length - visible.length;
+    return visible.map((it) => {
       const isLow = Number(it.stock || 0) < 0 || (Number(it.lowStock || 0) > 0 && Number(it.stock || 0) <= Number(it.lowStock || 0));
       return `
         <div class="rec-card">
@@ -1083,7 +1116,7 @@
             <button class="btn btn-danger btn-sm" data-delete-item="${esc(it.id)}" type="button">Delete</button>
           </div>
         </div>`;
-    }).join("");
+    }).join("") + (moreCount > 0 ? `<button id="itemsShowMoreBtn" class="btn btn-secondary" style="width:100%;margin-top:6px" type="button">Show More (${moreCount} more items)</button>` : "");
   }
 
   function renderStockTab(state) {
@@ -1127,6 +1160,10 @@
           <div class="mini-stat"><div class="lbl">Total Bills</div><div class="val">${fmtMoney(pTot)}</div></div>
           <div class="mini-stat"><div class="lbl">Paid</div><div class="val" style="color:var(--ok)">${fmtMoney(pPaid)}</div></div>
           <div class="mini-stat"><div class="lbl">Balance to Pay</div><div class="val" style="color:var(--warn)">${fmtMoney(pDue)}</div></div>
+        </div>
+        <div class="chips" style="margin-bottom:8px">
+          <button class="chip ${supFilter === "all" ? "active" : ""}" data-sup-filter="all" type="button">All (${sups.length})</button>
+          <button class="chip ${supFilter === "due" ? "active" : ""}" data-sup-filter="due" type="button">To Pay Only</button>
         </div>
         <div class="search-bar"><input id="supSearchInput" class="input" placeholder="Search supplier name, phone, GSTIN…" value="${esc(supSearch)}" /></div>
         <div id="supListWrap">${renderPartyDirectoryHtml("supplier", state, supSearch)}</div>`;
@@ -1424,6 +1461,9 @@
           <div class="switch-row">
             <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div><div class="muted">${doc.taxMode === "inclusive" ? "GST included inside price (total unchanged)" : "Add GST on top of price"}</div></div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <div class="chips" style="margin:0;padding:0;gap:4px">
+                ${[0, 5, 12, 18, 28].map((rate) => `<button class="chip ${(rate === 0 ? !doc.taxEnabled : (doc.taxEnabled && Number(doc.gstRate) === rate)) ? "active" : ""}" data-gst-slab="${rate}" type="button" style="min-height:28px;padding:0 9px;font-size:12px">${rate === 0 ? "Off" : rate + "%"}</button>`).join("")}
+              </div>
               <select id="docTaxMode" class="select" style="width:132px;min-height:35px;font-size:12px">
                 <option value="exclusive" ${doc.taxMode !== "inclusive" ? "selected" : ""}>Add GST on top</option>
                 <option value="inclusive" ${doc.taxMode === "inclusive" ? "selected" : ""}>GST included</option>
@@ -1554,6 +1594,21 @@
           el.addEventListener("change", () => { refreshTotals(); updateUpiQr(); });
         }
       });
+      document.querySelectorAll("[data-gst-slab]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const r = Number(btn.dataset.gstSlab);
+          if (r === 0) {
+            $("#docTaxToggle").checked = false;
+          } else {
+            $("#docTaxToggle").checked = true;
+            $("#docTaxRate").value = r;
+          }
+          document.querySelectorAll("[data-gst-slab]").forEach((x) => x.classList.remove("active"));
+          btn.classList.add("active");
+          refreshTotals();
+        })
+      );
+      openModal._confirmClose = () => (doc.items && doc.items.length ? "Discard unsaved changes?" : "");
       updateUpiQr();
 
       const calcGrand = () => {
@@ -1869,6 +1924,29 @@
           nt = { ...nt, subtotal: total, total, paidAmount: paid, balanceDue: Math.max(0, Math.round((total - paid) * 100) / 100) };
         }
         const saved = { ...doc, ...nt, paidAmount: isEst ? 0 : nt.paidAmount, balanceDue: isEst ? 0 : nt.balanceDue };
+        // Auto-create Buyer for unlinked credit bills so zero Udhar ever hides from Buyers tab!
+        if (isBill && !saved.customerId && saved.balanceDue > 0 && saved.customerName) {
+          const matchPh = normalizePhoneKey(saved.customerPhone);
+          const foundCust = (DB.getState().customers || []).find((c) => matchPh && normalizePhoneKey(c.phone) === matchPh);
+          if (foundCust) {
+            saved.customerId = foundCust.id;
+          } else {
+            const autoCust = {
+              id: genId("cust"),
+              name: saved.customerName,
+              phone: saved.customerPhone || "",
+              address: saved.customerAddress || "",
+              gstin: saved.customerGstin || "",
+              type: "Retail",
+              openingBalance: 0,
+              creditLimit: 0,
+              photoUrl: "",
+              note: "Auto-created from credit bill " + saved.billNo,
+            };
+            DB.upsertRecord("customers", autoCust, `Auto-added buyer ${autoCust.name}`);
+            saved.customerId = autoCust.id;
+          }
+        }
         // Auto-sync newly typed phone/address back onto linked Buyer or Supplier profile!
         const partyCol = isPur ? "suppliers" : "customers";
         const linkedId = isPur ? saved.supplierId : saved.customerId;
@@ -2017,7 +2095,11 @@
           </div>
           <div class="row-2">
             <div class="field"><label>Cost / Purchase Price (₹)</label><input id="itCost" class="input" type="number" min="0" step="any" value="${Number(it.purchasePrice) || 0}" /></div>
-            <div class="field"><label>Warranty</label><input id="itWar" class="input" placeholder="e.g. 1y, 6m" value="${esc(it.warranty || "")}" /></div>
+            <div class="field"><label>Warranty</label><input id="itWar" class="input" placeholder="e.g. 1y, 6m" value="${esc(it.warranty || "")}" />
+              <div class="chips" style="margin:4px 0 0;padding:0;gap:4px">
+                ${[["", "None"], ["6m", "6m"], ["1y", "1y"], ["2y", "2y"], ["5y", "5y"]].map(([v, l]) => `<button class="chip" data-it-war-chip="${v}" type="button" style="min-height:24px;padding:0 7px;font-size:11px">${l}</button>`).join("")}
+              </div>
+            </div>
           </div>
           <div class="row-2">
             <div class="field"><label>Stock</label><input id="itStock" class="input" type="number" step="any" value="${Number(it.stock) || 0}" /></div>
@@ -2028,7 +2110,10 @@
             <div class="field"><label>Pack Size</label><input id="itPackSize" class="input" type="number" step="any" min="0" placeholder="e.g. 90" value="${it.packSize || ""}" /></div>
             <div class="field"><label>Cut Rate (₹)</label><input id="itSubPrice" class="input" type="number" step="any" min="0" placeholder="Rate/m" value="${it.subPrice || ""}" /></div>
           </div>
-          <button id="saveItemBtn" class="btn btn-primary" style="width:100%" type="button">Save Item</button>
+          <div class="row-2">
+            <button id="saveItemBtn" class="btn btn-primary" type="button">Save Item</button>
+            ${!existing ? `<button id="saveItemAnotherBtn" class="btn btn-secondary" type="button">Save & Add Another</button>` : ""}
+          </div>
         `
       );
       const handleItFiles = async (fileList) => {
@@ -2058,7 +2143,10 @@
       document.querySelectorAll("[data-it-zoom]").forEach((img) =>
         img.addEventListener("click", () => openPhotoZoom(img.dataset.itZoom, it.name))
       );
-      $("#saveItemBtn").addEventListener("click", () => {
+      document.querySelectorAll("[data-it-war-chip]").forEach((btn) =>
+        btn.addEventListener("click", () => { $("#itWar").value = btn.dataset.itWarChip; })
+      );
+      const saveCurrentItem = (keepOpen) => {
         const name = $("#itName").value.trim();
         if (!name) return showToast("Item name required.");
         const savedRec = {
@@ -2079,39 +2167,80 @@
         };
         DB.upsertRecord("items", savedRec, `${existing ? "Updated" : "Added"} item ${name}`);
         showToast("Item saved!");
-        if (typeof onSaved === "function") onSaved(savedRec);
+        if (keepOpen) openItemEditor(null);
+        else if (typeof onSaved === "function") onSaved(savedRec);
         else closeModal();
-      });
+      };
+      $("#saveItemBtn").addEventListener("click", () => saveCurrentItem(false));
+      if ($("#saveItemAnotherBtn")) $("#saveItemAnotherBtn").addEventListener("click", () => saveCurrentItem(true));
     };
     draw();
   }
 
-  // ---------- Expense Editor ----------
+  // ---------- Expense Editor (with Categories, Notes & Receipt Photo) ----------
   function openExpenseEditor(existing) {
-    const exp = existing ? { ...existing } : { id: genId("exp"), date: todayStr(), category: "Shop Expense", title: "", amount: 0, paymentMethod: "Cash", note: "" };
-    openModal(
-      existing ? "Edit Expense" : "Add Expense",
-      `
-        <div class="row-2">
-          <div class="field"><label>Date</label><input id="expDate" class="input" type="date" value="${esc(exp.date)}" /></div>
-          <div class="field"><label>Amount (₹)</label><input id="expAmt" class="input" type="number" value="${exp.amount}" /></div>
-        </div>
-        <div class="field"><label>Title</label><input id="expTitle" class="input" value="${esc(exp.title)}" /></div>
-        <div class="row-2">
-          <div class="field"><label>Category</label><input id="expCat" class="input" value="${esc(exp.category)}" /></div>
-          <div class="field"><label>Method</label><select id="expMethod" class="select"><option value="Cash" ${exp.paymentMethod === "Cash" ? "selected" : ""}>Cash</option><option value="UPI" ${exp.paymentMethod === "UPI" ? "selected" : ""}>UPI</option><option value="Bank" ${exp.paymentMethod === "Bank" ? "selected" : ""}>Bank</option></select></div>
-        </div>
-        <button id="saveExpBtn" class="btn btn-primary" style="width:100%" type="button">Save Expense</button>
-      `
-    );
-    $("#saveExpBtn").addEventListener("click", () => {
-      const title = $("#expTitle").value.trim();
-      const amount = Number($("#expAmt").value || 0);
-      if (!title || amount <= 0) return showToast("Enter title & positive amount.");
-      DB.upsertRecord("expenses", { ...exp, date: $("#expDate").value, title, amount, category: $("#expCat").value.trim() || "General", paymentMethod: $("#expMethod").value }, `Expense: ${title} (${fmtMoney(amount)})`);
-      closeModal();
-      showToast("Expense saved!");
-    });
+    const exp = existing ? { ...existing } : { id: genId("exp"), date: todayStr(), category: "Shop Expense", title: "", amount: 0, paymentMethod: "Cash", note: "", photoUrl: "", photoUrls: [] };
+    const drawExp = () => {
+      openModal(
+        existing ? "Edit Expense" : "Add Expense",
+        `
+          <div class="row-2">
+            <div class="field"><label>Date</label><input id="expDate" class="input" type="date" value="${esc(exp.date)}" /></div>
+            <div class="field"><label>Amount (₹)</label><input id="expAmt" class="input" type="number" step="any" value="${Number(exp.amount) || 0}" /></div>
+          </div>
+          <div class="field"><label>Title</label><input id="expTitle" class="input" value="${esc(exp.title)}" placeholder="e.g. Tea, Auto, Electricity bill" /></div>
+          <div class="chips" style="margin:-4px 0 8px;padding:0;gap:5px">
+            ${["Tea & Snacks", "Transport", "Rent / EB", "Salary", "Misc"].map((c) => `<button class="chip" data-exp-cat-chip="${c}" type="button" style="min-height:26px;font-size:11.5px;padding:0 9px">${c}</button>`).join("")}
+          </div>
+          <div class="row-2">
+            <div class="field"><label>Category</label><input id="expCat" class="input" value="${esc(exp.category)}" /></div>
+            <div class="field"><label>Method</label><select id="expMethod" class="select"><option value="Cash" ${exp.paymentMethod === "Cash" ? "selected" : ""}>Cash</option><option value="UPI" ${exp.paymentMethod === "UPI" ? "selected" : ""}>UPI</option><option value="Bank" ${exp.paymentMethod === "Bank" ? "selected" : ""}>Bank</option></select></div>
+          </div>
+          <div class="field"><label>Notes (optional)</label><textarea id="expNote" class="textarea" placeholder="Extra details, bill ref, etc.">${esc(exp.note || "")}</textarea></div>
+          <div class="photo-bar" style="flex-direction:column;align-items:stretch;margin-bottom:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div style="font-size:12px;font-weight:700">Receipt Photo (optional)</div>
+              <div style="display:flex;gap:6px">
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">🖼 Gallery<input id="expPhotoInput" type="file" accept="image/*" hidden /></label>
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer">📷 Camera<input id="expCamInput" type="file" accept="image/*" capture="environment" hidden /></label>
+              </div>
+            </div>
+            ${exp.photoUrl ? `<div class="photo-strip"><div class="photo-chip"><img src="${esc(exp.photoUrl)}" alt="Receipt"/><button class="photo-rm" id="expRmPhoto" type="button">✕</button></div></div>` : ""}
+          </div>
+          <button id="saveExpBtn" class="btn btn-primary" style="width:100%" type="button">Save Expense</button>
+        `
+      );
+      document.querySelectorAll("[data-exp-cat-chip]").forEach((btn) =>
+        btn.addEventListener("click", () => { $("#expCat").value = btn.dataset.expCatChip; })
+      );
+      const syncExp = () => {
+        exp.date = $("#expDate").value || todayStr();
+        exp.amount = posNum($("#expAmt").value);
+        exp.title = $("#expTitle").value.trim();
+        exp.category = $("#expCat").value.trim() || "General";
+        exp.paymentMethod = $("#expMethod").value;
+        exp.note = $("#expNote").value.trim();
+      };
+      const upExpPhoto = async (file) => {
+        if (!file) return;
+        syncExp();
+        showToast("Uploading receipt…");
+        const res = await DB.uploadPhoto(file, "Expenses", `${exp.id}-${Date.now()}.jpg`);
+        if (res.ok) { exp.photoUrl = res.photoUrl; exp.photoUrls = [res.photoUrl]; drawExp(); }
+        else showToast(res.error || "Upload failed");
+      };
+      if ($("#expPhotoInput")) $("#expPhotoInput").addEventListener("change", (e) => upExpPhoto(e.target.files[0]));
+      if ($("#expCamInput")) $("#expCamInput").addEventListener("change", (e) => upExpPhoto(e.target.files[0]));
+      if ($("#expRmPhoto")) $("#expRmPhoto").addEventListener("click", () => { syncExp(); exp.photoUrl = ""; exp.photoUrls = []; drawExp(); });
+      $("#saveExpBtn").addEventListener("click", () => {
+        syncExp();
+        if (!exp.title || exp.amount <= 0) return showToast("Enter title & positive amount.");
+        DB.upsertRecord("expenses", { ...exp }, `Expense: ${exp.title} (${fmtMoney(exp.amount)})`);
+        closeModal();
+        showToast("Expense saved!");
+      });
+    };
+    drawExp();
   }
 
   // ---------- Ledger Payment Allocation ----------
@@ -2909,6 +3038,30 @@
     document.querySelectorAll("[data-zoom]").forEach((img) =>
       img.addEventListener("click", () => openPhotoZoom(img.dataset.zoom, img.dataset.ztitle))
     );
+    document.querySelectorAll("[data-dup-bill]").forEach((b) => b.addEventListener("click", () => {
+      const src = DB.getState().bills.find((x) => x.id === b.dataset.dupBill);
+      if (!src) return;
+      const copy = JSON.parse(JSON.stringify(src));
+      delete copy.id; delete copy.billNo;
+      copy.date = todayStr(); copy.paidAmount = 0; copy.cashPaid = 0; copy.upiPaid = 0; copy.balanceDue = Number(copy.total || 0); copy.paymentMethod = "Unpaid"; copy.status = "Active";
+      openDocEditor("bill", null, copy);
+    }));
+    document.querySelectorAll("[data-dup-est]").forEach((b) => b.addEventListener("click", () => {
+      const src = DB.getState().estimates.find((x) => x.id === b.dataset.dupEst);
+      if (!src) return;
+      const copy = JSON.parse(JSON.stringify(src));
+      delete copy.id; delete copy.estimateNo; delete copy.convertedBillId;
+      copy.date = todayStr(); copy.status = "Active";
+      openDocEditor("estimate", null, copy);
+    }));
+    if ($("#itemsShowMoreBtn")) {
+      $("#itemsShowMoreBtn").addEventListener("click", () => {
+        itemPageLimit += 40;
+        $("#itemListWrap").innerHTML = renderItemsListHtml(DB.getState());
+        bindDynamicListClicks(DB.getState());
+      });
+    }
+    document.querySelectorAll("[data-sup-filter]").forEach((b) => b.addEventListener("click", () => { supFilter = b.dataset.supFilter; render(); }));
     document.querySelectorAll("[data-edit-bill]").forEach((b) => b.addEventListener("click", () => openDocEditor("bill", state.bills.find((x) => x.id === b.dataset.editBill))));
     document.querySelectorAll("[data-wa-bill]").forEach((b) => b.addEventListener("click", () => openWhatsAppComposer(state.bills.find((x) => x.id === b.dataset.waBill), false)));
     document.querySelectorAll("[data-receipt-bill]").forEach((b) => b.addEventListener("click", () => openCompactReceiptModal(state.bills.find((x) => x.id === b.dataset.receiptBill), false)));

@@ -40,13 +40,23 @@
       .join(" | ");
   }
 
+  function localDateStr(dt) {
+    const d = dt ? new Date(dt) : new Date();
+    if (Number.isNaN(d.getTime())) return "";
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
   function computeWarrantyUntil(dateStr, warrantyCode) {
     if (!warrantyCode || !dateStr) return "";
     const m = String(warrantyCode).trim().toLowerCase().match(/^(\d+)\s*([my])$/);
     if (!m) return "";
     const amount = parseInt(m[1], 10);
     const unit = m[2];
-    const d = new Date(dateStr + "T00:00:00Z");
+    const cleanDate = String(dateStr).slice(0, 10);
+    const d = new Date(cleanDate + "T00:00:00Z");
     if (Number.isNaN(d.getTime())) return "";
     if (unit === "y") d.setUTCFullYear(d.getUTCFullYear() + amount);
     else d.setUTCMonth(d.getUTCMonth() + amount);
@@ -193,7 +203,7 @@
     const updated = list.map((item) => {
       const delta = Number(deltas && deltas[item.id] ? deltas[item.id] : 0);
       if (!delta) return item;
-      const nextStock = Math.max(0, Math.round((Number(item.stock || 0) - delta) * 1000) / 1000);
+      const nextStock = Math.round((Number(item.stock || 0) - delta) * 1000) / 1000;
       const nextItem = { ...item, stock: nextStock, updatedAt: ts };
       changed.push(nextItem);
       return nextItem;
@@ -669,7 +679,26 @@
     const salesCollected = Math.round((billDirectPaid + custStandalonePaid) * 100) / 100;
     const cashCollected = Math.round((billCash + custStandaloneCash) * 100) / 100;
     const upiCollected = Math.round((billUpi + custStandaloneUpi) * 100) / 100;
-    const receivables = Math.max(0, Math.round((salesBilled + custOpening - salesCollected) * 100) / 100);
+    const bankChequeCollected = Math.max(0, Math.round((salesCollected - cashCollected - upiCollected) * 100) / 100);
+    const docDue = (doc) => {
+      if (doc.balanceDue !== undefined && doc.balanceDue !== null && doc.balanceDue !== "") return Math.max(0, Number(doc.balanceDue || 0));
+      return Math.max(0, Number(doc.total || 0) - Number(doc.paidAmount || 0));
+    };
+    const custUnallocPaid = payments.reduce((s, p) => {
+      if (p.partyType === "supplier") return s;
+      const amt = Number(p.amount || 0);
+      const alloc = Number(p.allocatedAmount || 0);
+      return s + Math.max(0, amt - alloc);
+    }, 0);
+    const supUnallocPaid = payments.reduce((s, p) => {
+      if (p.partyType !== "supplier") return s;
+      const amt = Number(p.amount || 0);
+      const alloc = Number(p.allocatedAmount || 0);
+      return s + Math.max(0, amt - alloc);
+    }, 0);
+    const billDueSum = (st.bills || []).filter((b) => b && b.status !== "Cancelled").reduce((s, b) => s + docDue(b), 0);
+    const periodBillDue = bills.reduce((s, b) => s + docDue(b), 0);
+    const receivables = Math.max(0, Math.round(((isAllTime ? billDueSum + custOpening : periodBillDue) - custUnallocPaid) * 100) / 100);
 
     const purTotal = purchases.reduce((s, p) => s + Number(p.total || 0), 0);
     let purDirectPaid = 0;
@@ -678,7 +707,9 @@
     });
     const purPaid = Math.round((purDirectPaid + supStandalonePaid) * 100) / 100;
     const purGst = purchases.reduce((s, p) => s + Number(p.cgst || 0) + Number(p.sgst || 0), 0);
-    const supplierPayable = Math.max(0, Math.round((purTotal + supOpening - purPaid) * 100) / 100);
+    const purDueSum = (st.purchases || []).filter((p) => p && p.status !== "Cancelled").reduce((s, p) => s + docDue(p), 0);
+    const periodPurDue = purchases.reduce((s, p) => s + docDue(p), 0);
+    const supplierPayable = Math.max(0, Math.round(((isAllTime ? purDueSum + supOpening : periodPurDue) - supUnallocPaid) * 100) / 100);
 
     const expTotal = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
     const netProfitCash = Math.round((salesCollected - purPaid - expTotal) * 100) / 100;
@@ -692,7 +723,8 @@
       salesCollected,
       cashCollected,
       upiCollected,
-      receivables,
+      bankChequeCollected,
+      receivables: Math.max(0, receivables),
       grossSalesProfit: Math.round(grossSalesProfit * 100) / 100,
       costedLines,
       salesCgst: Math.round(salesCgst * 100) / 100,
@@ -700,7 +732,7 @@
       purTotal: Math.round(purTotal * 100) / 100,
       purPaid,
       purGst: Math.round(purGst * 100) / 100,
-      supplierPayable,
+      supplierPayable: Math.max(0, supplierPayable),
       expTotal: Math.round(expTotal * 100) / 100,
       netProfitCash,
       netProfitBilled,
@@ -718,12 +750,14 @@
   }
 
   /**
-   * When a Bill or Purchase is cancelled or deleted, reverse/remove any FIFO payment
-   * allocations pointing to `docId` so orphaned payments NEVER inflate Total Income / Profit!
+   * When a Bill or Purchase is cancelled or deleted, remove ONLY the allocation
+   * pointing to `docId` — NEVER reduce `pay.amount` (preserves customer's advance/credit!)
+   * and ALWAYS stamp `updatedAt` so cloud sync persists the change.
    */
   function cleanupPaymentsForDoc(docId, appState) {
     const id = String(docId || "");
     if (!id) return { updatedPayments: [], deletedPaymentIds: [] };
+    const ts = nowIso();
     const updatedPayments = [];
     const deletedPaymentIds = [];
     ((appState && appState.payments) || []).forEach((pay) => {
@@ -731,18 +765,13 @@
       const had = pay.allocations.some((a) => a && String(a.docId) === id);
       if (!had) return;
       const remaining = pay.allocations.filter((a) => a && String(a.docId) !== id);
-      if (!remaining.length) {
-        // Payment belonged exclusively to this deleted/cancelled bill -> delete it cleanly!
-        deletedPaymentIds.push(pay.id);
-      } else {
-        const nextAlloc = Math.round(remaining.reduce((s, a) => s + Number(a.amount || 0), 0) * 100) / 100;
-        updatedPayments.push({
-          ...pay,
-          amount: nextAlloc,
-          allocatedAmount: nextAlloc,
-          allocations: remaining,
-        });
-      }
+      const nextAlloc = Math.round(remaining.reduce((s, a) => s + Number(a.amount || 0), 0) * 100) / 100;
+      updatedPayments.push({
+        ...pay,
+        allocatedAmount: nextAlloc,
+        allocations: remaining,
+        updatedAt: ts,
+      });
     });
     return { updatedPayments, deletedPaymentIds };
   }
@@ -770,10 +799,10 @@
     const unpaid = ((appState && appState[col]) || [])
       .filter((doc) => {
         if (!doc || doc.status === "Cancelled" || Number(doc.balanceDue || 0) <= 0) return false;
-        if (pId && doc[idField] && String(doc[idField]) === pId) return true;
+        if (doc[idField]) return Boolean(pId && String(doc[idField]) === pId);
         const dPhone = phoneDigits(doc[phoneField]);
         if (pPhone && dPhone && pPhone === dPhone) return true;
-        if (!doc[idField] && !dPhone && pName && String(doc[nameField] || "").trim().toLowerCase() === pName) return true;
+        if (!dPhone && pName && String(doc[nameField] || "").trim().toLowerCase() === pName) return true;
         return false;
       })
       .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || parseTs(a.updatedAt) - parseTs(b.updatedAt));
@@ -900,6 +929,12 @@
     });
     out.auditLog = mergeAuditLog(loc.auditLog, rem.auditLog);
     out.settings = mergeSettings(loc.settings, rem.settings);
+    // Critical Fix: preserve & deduplicate 30-day Recycle Bin across merges!
+    const binMap = new Map();
+    [...(loc.recycleBin || []), ...(rem.recycleBin || [])].forEach((e) => {
+      if (e && e.id) binMap.set(String(e.id), e);
+    });
+    out.recycleBin = purgeExpiredBin(Array.from(binMap.values()));
     out.lastSyncAt = nowIso();
     return out;
   }
@@ -913,7 +948,8 @@
   }
 
   function escapeCsvCell(value) {
-    const s = value === undefined || value === null ? "" : String(value);
+    let s = value === undefined || value === null ? "" : String(value);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
@@ -926,6 +962,7 @@
 
   const pureApi = {
     parseTs,
+    localDateStr,
     buildItemsSummary,
     computeWarrantyUntil,
     normalizeItemRecord,
@@ -1321,7 +1358,7 @@
   }
 
   async function pushConfigToFirestore() {
-    if (!fbDb || !fbAuth || !fbAuth.currentUser) return false;
+    if (!fbDb || !fbAuth || !fbAuth.currentUser || !isAdminUser()) return false;
     try {
       await fbDb
         .collection("config")
@@ -1502,22 +1539,26 @@
     if (!url || !pin) {
       return { ok: false, error: "Set Google Sheets Web App URL & TEAM_PIN in Settings first." };
     }
-    const compressed = await compressImageToBase64(file);
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "uploadPhoto",
-        pin,
-        folder: folder || "Items",
-        fileName: fileName || `popy-${Date.now()}.jpg`,
-        mimeType: compressed.mimeType,
-        dataBase64: compressed.base64,
-      }),
-    });
-    const data = await resp.json();
-    if (!data || !data.ok) return { ok: false, error: (data && data.error) || "Photo upload failed" };
-    return data;
+    try {
+      const compressed = await compressImageToBase64(file);
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "uploadPhoto",
+          pin,
+          folder: folder || "Items",
+          fileName: fileName || `popy-${Date.now()}.jpg`,
+          mimeType: compressed.mimeType,
+          dataBase64: compressed.base64,
+        }),
+      });
+      const data = await resp.json();
+      if (!data || !data.ok) return { ok: false, error: (data && data.error) || "Photo upload failed" };
+      return data;
+    } catch (e) {
+      return { ok: false, error: "Photo upload failed: " + String((e && e.message) || e) };
+    }
   }
 
   async function refreshAll(opts) {
@@ -1668,19 +1709,20 @@
     const restored = { ...entry.data, updatedAt: ts };
     const nextBin = (state.recycleBin || []).filter((x) => x.id !== binId);
     const col = entry.col;
+    const alreadyActive = (state[col] || []).some((r) => r.id === restored.id);
     const list = (state[col] || []).filter((r) => r.id !== restored.id);
     list.unshift(restored);
     const nextDel = { ...state.deletedIds[col] };
     delete nextDel[restored.id];
 
-    // Critical Fix #5: re-apply stock impact when restoring a Bill or Purchase from Recycle Bin!
+    // Critical Fix #5: re-apply stock impact ONLY if not already active (prevents double-adjust!)
     let nextItems = state.items;
     let changedItems = [];
-    if (col === "bills" && restored.status !== "Cancelled") {
+    if (!alreadyActive && col === "bills" && restored.status !== "Cancelled") {
       const stockRes = applyStockDeltas(state.items, computeStockDeltas(null, restored), ts);
       nextItems = stockRes.items;
       changedItems = stockRes.changedItems;
-    } else if (col === "purchases" && restored.status !== "Cancelled") {
+    } else if (!alreadyActive && col === "purchases" && restored.status !== "Cancelled") {
       const stockRes = applyStockDeltas(state.items, computePurchaseStockDeltas(null, restored), ts);
       nextItems = stockRes.items;
       changedItems = stockRes.changedItems;
@@ -1725,11 +1767,11 @@
     const incoming = createEmptyState(cfg);
     COLLECTIONS.forEach((col) => {
       if (Array.isArray(parsed[col])) {
-        incoming[col] = parsed[col].filter((r) => r && r.id).map((r) => ({ ...r, updatedAt: ts }));
+        incoming[col] = parsed[col].filter((r) => r && r.id).map((r) => ({ ...r, updatedAt: r.updatedAt || ts }));
       }
     });
     if (parsed.settings && typeof parsed.settings === "object") {
-      incoming.settings = { ...parsed.settings, updatedAt: ts };
+      incoming.settings = { ...parsed.settings, updatedAt: parsed.settings.updatedAt || ts };
     }
     if (Array.isArray(parsed.auditLog)) incoming.auditLog = parsed.auditLog;
     const merged = mergeStates(state, incoming, cfg);

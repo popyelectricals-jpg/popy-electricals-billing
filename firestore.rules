@@ -19,38 +19,31 @@ service cloud.firestore {
       return isAdmin() || isAllowedStaff();
     }
 
-    // Main business data (local-first synced across authorized phones)
-    match /bills/{billId} {
-      allow read, write: if isAllowedUser();
-    }
-    match /estimates/{estimateId} {
-      allow read, write: if isAllowedUser();
-    }
-    match /purchases/{purchaseId} {
-      allow read, write: if isAllowedUser();
-    }
-    match /items/{itemId} {
-      allow read, write: if isAllowedUser();
-    }
-    match /expenses/{expenseId} {
-      allow read, write: if isAllowedUser();
-    }
+    // Main business data
+    match /bills/{billId} { allow read, write: if isAllowedUser(); }
+    match /estimates/{estimateId} { allow read, write: if isAllowedUser(); }
+    match /purchases/{purchaseId} { allow read, write: if isAllowedUser(); }
+    match /items/{itemId} { allow read, write: if isAllowedUser(); }
+    match /expenses/{expenseId} { allow read, write: if isAllowedUser(); }
 
-    // Audit Log: append-only for staff (cannot tamper with or wipe history)
+    // v6 Party CRM & Standalone Payments Ledger
+    match /suppliers/{supplierId} { allow read, write: if isAllowedUser(); }
+    match /customers/{customerId} { allow read, write: if isAllowedUser(); }
+    match /payments/{paymentId} { allow read, write: if isAllowedUser(); }
+
+    // Audit Log: append-only for staff
     match /auditLog/{logId} {
       allow read, create: if isAllowedUser();
       allow update, delete: if isAdmin();
     }
 
-    // Private TEAM_PIN vault: readable by allowed users so phones auto-load
-    // TEAM_PIN with ZERO typing; writable ONLY by owner!
+    // Private TEAM_PIN vault (readable by allowed users, writable only by owner)
     match /config/secrets {
       allow read: if isAllowedUser();
       allow write: if isAdmin();
     }
 
-    // App settings: readable by all allowed users; writable ONLY by owner
-    // (prevents hijacking UPI ID or Google Sheets URL)
+    // App settings (readable by all allowed users, writable only by owner)
     match /config/app {
       allow read: if isAllowedUser();
       allow write: if isAdmin();
@@ -63,8 +56,6 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    match /{document=**} {
-      allow read, write: if false;
-    }
+    match /{document=**} { allow read, write: if false; }
   }
 }

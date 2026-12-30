@@ -45,7 +45,7 @@ button { cursor: pointer; border: none; background: none; }
 }
 
 .brand-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand-logo { width: 36px; height: 36px; border-radius: 9px; background: #fff; padding: 2px; object-fit: contain; flex-shrink: 0; }
+.brand-logo { width: 46px; height: 46px; border-radius: 10px; background: #fff; padding: 2px; object-fit: contain; flex-shrink: 0; }
 .brand-title { font-size: clamp(19px, 4.8vw, 23px); font-weight: 900; letter-spacing: 0.4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-sub { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -654,14 +654,14 @@ button.status-pill { cursor: pointer; }
     margin-left: 212px !important;
     width: calc(100% - 212px) !important;
     height: auto !important;
-    min-height: 70px !important;
+    min-height: 82px !important;
     padding: 8px 24px !important;
   }
   .app-header .brand-logo {
     display: block !important;
-    width: 44px !important;
-    height: 44px !important;
-    border-radius: 10px !important;
+    width: 64px !important;
+    height: 64px !important;
+    border-radius: 12px !important;
     padding: 3px !important;
   }
   .app-header .brand-title {

@@ -1,11 +1,11 @@
-const CACHE_NAME = "popy-electricals-v4";
+const CACHE_NAME = "popy-electricals-v5";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=4",
-  "./config.js?v=4",
-  "./db.js?v=4",
-  "./app.js?v=4",
+  "./styles.css?v=5",
+  "./config.js?v=5",
+  "./db.js?v=5",
+  "./app.js?v=5",
   "./manifest.json",
   "./logo.png",
   "./icon-192.png",

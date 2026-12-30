@@ -67,7 +67,18 @@
       maximumFractionDigits: 2,
     });
   function todayStr() {
-    return new Date().toISOString().slice(0, 10);
+    return DB.localDateStr ? DB.localDateStr() : new Date().toISOString().slice(0, 10);
+  }
+  function drawRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    if (ctx.roundRect) { ctx.roundRect(x, y, w, h, rad); return; }
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
   }
   const genId = (prefix) => prefix + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
 
@@ -120,18 +131,25 @@
     return d.length >= 10 ? d.slice(-10) : "";
   }
   function normalizePhoneForWa(raw) {
-    const d = String(raw || "").replace(/\D/g, "");
-    if (!d) return "";
+    const d = String(raw || "").replace(/\D/g, "").replace(/^0+/, "");
+    if (d.length < 10) return "";
     return d.length === 10 ? "91" + d : d;
   }
 
+  function posNum(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
   function computeDocTotals(lines, discountType, discountValue, taxEnabled, gstRate, paidAmount, taxMode) {
-    const subtotal = Math.round(lines.reduce((s, l) => s + Number(l.qty || 0) * Number(l.price || 0), 0) * 100) / 100;
-    const dVal = Math.max(0, Number(discountValue || 0));
+    const subtotal = Math.round(lines.reduce((s, l) => s + posNum(l.qty) * posNum(l.price), 0) * 100) / 100;
+    const dVal = posNum(discountValue);
     const discountAmount = Math.min(subtotal, Math.round((discountType === "percent" ? (subtotal * dVal) / 100 : dVal) * 100) / 100);
     const afterDisc = Math.max(0, subtotal - discountAmount);
-    const split = DB.computeTaxSplit(afterDisc, gstRate, taxEnabled, taxMode || "exclusive");
-    const paid = Math.max(0, Number(paidAmount || 0));
+    const split = DB.computeTaxSplit(afterDisc, posNum(gstRate), taxEnabled, taxMode || "exclusive");
+    const tendered = posNum(paidAmount);
+    const paid = Math.min(tendered, split.total);
+    const changeDue = Math.max(0, Math.round((tendered - split.total) * 100) / 100);
     const balanceDue = Math.max(0, Math.round((split.total - paid) * 100) / 100);
     return {
       subtotal,
@@ -142,7 +160,8 @@
       cgst: split.cgst,
       sgst: split.sgst,
       total: split.total,
-      paidAmount: paid,
+      paidAmount: Math.round(paid * 100) / 100,
+      changeDue,
       balanceDue,
     };
   }
@@ -289,13 +308,31 @@
       </div>
     `;
     openModal._onClose = onClose || null;
+    let downOnBackdrop = false;
     $("#modalCloseBtn").addEventListener("click", closeModal);
+    $("#modalBackdrop").addEventListener("mousedown", (e) => { downOnBackdrop = e.target.id === "modalBackdrop"; });
     $("#modalBackdrop").addEventListener("click", (e) => {
-      if (e.target.id === "modalBackdrop") closeModal();
+      if (downOnBackdrop && e.target.id === "modalBackdrop") closeModal();
+      downOnBackdrop = false;
     });
+    document.body.style.overflow = "hidden";
+    if (openModal._esc) document.removeEventListener("keydown", openModal._esc);
+    openModal._esc = (e) => {
+      if (e.key === "Escape" && $("#modalBackdrop")) closeModal();
+    };
+    document.addEventListener("keydown", openModal._esc);
   }
   function closeModal() {
     $("#modalRoot").innerHTML = "";
+    document.body.style.overflow = "";
+    if (openModal._esc) {
+      document.removeEventListener("keydown", openModal._esc);
+      openModal._esc = null;
+    }
+    if (window._popyDocDdHandler) {
+      document.removeEventListener("click", window._popyDocDdHandler);
+      window._popyDocDdHandler = null;
+    }
     if (openModal._onClose) {
       const fn = openModal._onClose;
       openModal._onClose = null;
@@ -501,7 +538,7 @@
     const y = now.getFullYear();
     const m = now.getMonth();
     const d = now.getDate();
-    const iso = (dt) => dt.toISOString().slice(0, 10);
+    const iso = (dt) => (DB.localDateStr ? DB.localDateStr(dt) : dt.toISOString().slice(0, 10));
     if (range === "today") return [iso(now), iso(now)];
     if (range === "week") {
       const start = new Date(y, m, d - 6);
@@ -589,7 +626,7 @@
         </div>
         <div class="summary-row">
           <div class="mini-stat"><div class="lbl">Cash (Today)</div><div class="val" style="color:var(--ok)">${fmtMoney(todayFin.cashCollected)}</div></div>
-          <div class="mini-stat"><div class="lbl">UPI (Today)</div><div class="val" style="color:#2563eb">${fmtMoney(todayFin.upiCollected)}</div></div>
+          <div class="mini-stat"><div class="lbl">UPI (Today)</div><div class="val" style="color:var(--accent)">${fmtMoney(todayFin.upiCollected)}</div></div>
           <div class="mini-stat"><div class="lbl">Pending (All)</div><div class="val" style="color:var(--warn)">${fmtMoney(totalReceivables)}</div></div>
         </div>
       </div>
@@ -660,8 +697,8 @@
       if (billFilter === "unpaid" && (b.status === "Cancelled" || b.balanceDue <= 0 || b.paidAmount > 0)) return false;
       if (billFilter === "partial" && (b.status === "Cancelled" || !(b.paidAmount > 0 && b.balanceDue > 0))) return false;
       if (billFilter === "paid" && (b.status === "Cancelled" || b.balanceDue > 0)) return false;
-      if (billFilter === "cash" && b.paymentMethod !== "Cash") return false;
-      if (billFilter === "upi" && b.paymentMethod !== "UPI") return false;
+      if (billFilter === "cash" && !(b.paymentMethod === "Cash" || Number(b.cashPaid || 0) > 0)) return false;
+      if (billFilter === "upi" && !(b.paymentMethod === "UPI" || Number(b.upiPaid || 0) > 0)) return false;
       if (billFilter === "cancelled" && b.status !== "Cancelled") return false;
       if (!q) return true;
       return String(b.billNo || "").toLowerCase().includes(q) || String(b.customerName || "").toLowerCase().includes(q) || String(b.customerPhone || "").toLowerCase().includes(q);
@@ -1000,7 +1037,7 @@
     );
     if (!list.length) return `<div class="empty-state">No items found. Tap <b>+ Add Item</b>, <b>Sync Sheet</b>, or <b>Load Starters</b>.</div>`;
     return list.map((it) => {
-      const isLow = Number(it.stock || 0) <= Number(it.lowStock || 0);
+      const isLow = Number(it.stock || 0) < 0 || (Number(it.lowStock || 0) > 0 && Number(it.stock || 0) <= Number(it.lowStock || 0));
       return `
         <div class="rec-card">
           <div class="rec-top">
@@ -1216,15 +1253,7 @@
       return `${subNav}
         <div class="section-head"><h2>Warranty Lookup</h2></div>
         <div class="search-bar"><input id="warSearchInput" class="input" placeholder="Search phone, bill #, or item…" value="${esc(warSearch)}" /></div>
-        ${entries.length ? entries.map((w) => {
-          const active = w.until && w.until >= today;
-          return `<div class="rec-card">
-            <div class="rec-top">
-              <div><div class="rec-title">${esc(w.item)}</div><div class="rec-meta">${esc(w.billNo)} · ${esc(w.customerName || "Walk-in")} ${w.customerPhone ? "· " + esc(w.customerPhone) : ""}</div><div class="muted">Bought: ${esc(w.date)} · Warranty: ${esc(w.warranty)}</div></div>
-              <div class="rec-amount"><span class="badge ${active ? "paid" : "unpaid"}">${active ? "Active" : "Expired"}</span><div class="muted">Till ${esc(w.until || "—")}</div></div>
-            </div>
-          </div>`;
-        }).join("") : `<div class="empty-state">No warranty items found. Add warranty (e.g. <code>1y</code>, <code>2y</code>) on items!</div>`}`;
+        <div id="warListWrap">${renderWarrantyListHtml(state)}</div>`;
     }
 
     return `${subNav}
@@ -1313,7 +1342,7 @@
               <div class="field"><label>${isPur ? "Supplier Name" : "Customer Name"} (type to search)</label><input id="docPartyName" name="popy_party_lookup" class="input" autocomplete="nope" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="${esc(isPur ? doc.supplierName : doc.customerName)}" /></div>
               <div class="field"><label>Phone</label><input id="docPartyPhone" name="popy_party_tel" class="input" type="tel" autocomplete="nope" data-lpignore="true" value="${esc(isPur ? doc.supplierPhone : doc.customerPhone)}" /></div>
             </div>
-            <div id="docPartyDropdown" class="picker-dropdown hidden" style="top:68px"></div>
+            <div id="docPartyDropdown" class="picker-dropdown hidden" style="top:100%;margin-top:2px"></div>
           </div>
           <div id="creditWarnBanner"></div>
           <div class="field"><label>Address (auto-filled from ${isPur ? "supplier" : "buyer"})</label><input id="docPartyAddr" name="popy_party_loc" class="input" autocomplete="nope" spellcheck="false" data-lpignore="true" placeholder="Address" value="${esc(isPur ? doc.supplierAddress || "" : doc.customerAddress || "")}" /></div>
@@ -1374,13 +1403,13 @@
             <div class="field"><label>Discount</label><input id="docDiscVal" class="input" type="number" step="any" value="${doc.discountValue}" /></div>
           </div>
           <div class="switch-row">
-            <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div><div class="muted">${doc.taxMode === "inclusive" ? "With GST: tax inside price (total unchanged)" : "Without GST: adds tax on top"}</div></div>
-            <div style="display:flex;align-items:center;gap:6px">
-              <select id="docTaxMode" class="select" style="width:112px;min-height:35px;font-size:12px">
-                <option value="exclusive" ${doc.taxMode !== "inclusive" ? "selected" : ""}>Without GST</option>
-                <option value="inclusive" ${doc.taxMode === "inclusive" ? "selected" : ""}>With GST</option>
+            <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div><div class="muted">${doc.taxMode === "inclusive" ? "GST included inside price (total unchanged)" : "Add GST on top of price"}</div></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <select id="docTaxMode" class="select" style="width:132px;min-height:35px;font-size:12px">
+                <option value="exclusive" ${doc.taxMode !== "inclusive" ? "selected" : ""}>Add GST on top</option>
+                <option value="inclusive" ${doc.taxMode === "inclusive" ? "selected" : ""}>GST included</option>
               </select>
-              <input id="docTaxRate" class="input" style="width:58px;min-height:35px" type="number" value="${doc.gstRate}"/>
+              <input id="docTaxRate" class="input" style="width:58px;min-height:35px" type="number" min="0" value="${Number(doc.gstRate) || 0}"/>
               <input id="docTaxToggle" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${doc.taxEnabled ? "checked" : ""}/>
             </div>
           </div>
@@ -1388,8 +1417,10 @@
           <div class="totals-box" id="docTotalsBox">
             <div class="totals-line"><span>Subtotal</span><span>${fmtMoney(t.subtotal)}</span></div>
             <div class="totals-line"><span>Discount</span><span>- ${fmtMoney(t.discountAmount)}</span></div>
+            ${doc.taxEnabled && doc.taxMode === "inclusive" ? `<div class="totals-line"><span>Taxable Value</span><span>${fmtMoney(t.taxable)}</span></div>` : ""}
             ${doc.taxEnabled ? `<div class="totals-line"><span>CGST (${t.gstRate / 2}%)</span><span>${fmtMoney(t.cgst)}</span></div><div class="totals-line"><span>SGST (${t.gstRate / 2}%)</span><span>${fmtMoney(t.sgst)}</span></div>` : ""}
             <div class="totals-line grand"><span>Grand Total</span><span>${fmtMoney(t.total)}</span></div>
+            ${!isEst && t.changeDue > 0 ? `<div class="totals-line" style="color:var(--ok);font-weight:800"><span>Return Change</span><span>${fmtMoney(t.changeDue)}</span></div>` : ""}
             ${!isEst ? `<div class="totals-line due"><span>Balance Due</span><span>${fmtMoney(t.balanceDue)}</span></div>` : ""}
           </div>
 
@@ -1475,8 +1506,10 @@
         $("#docTotalsBox").innerHTML = `
           <div class="totals-line"><span>Subtotal</span><span>${fmtMoney(nt.subtotal)}</span></div>
           <div class="totals-line"><span>Discount</span><span>- ${fmtMoney(nt.discountAmount)}</span></div>
+          ${doc.taxEnabled && doc.taxMode === "inclusive" ? `<div class="totals-line"><span>Taxable Value</span><span>${fmtMoney(nt.taxable)}</span></div>` : ""}
           ${doc.taxEnabled ? `<div class="totals-line"><span>CGST (${nt.gstRate / 2}%)</span><span>${fmtMoney(nt.cgst)}</span></div><div class="totals-line"><span>SGST (${nt.gstRate / 2}%)</span><span>${fmtMoney(nt.sgst)}</span></div>` : ""}
           <div class="totals-line grand"><span>Grand Total</span><span>${fmtMoney(nt.total)}</span></div>
+          ${!isEst && nt.changeDue > 0 ? `<div class="totals-line" style="color:var(--ok);font-weight:800"><span>Return Change</span><span>${fmtMoney(nt.changeDue)}</span></div>` : ""}
           ${!isEst ? `<div class="totals-line due"><span>Balance Due</span><span>${fmtMoney(nt.balanceDue)}</span></div>` : ""}`;
       };
 
@@ -1495,7 +1528,7 @@
         wrap.innerHTML = `<div class="upi-qr-box"><div style="font-weight:800;font-size:13px">Scan to Pay ${fmtMoney(upiAmt)} via UPI</div><img src="${qrImg}" alt="UPI QR"/><div style="font-size:11px;color:#475569">${esc(st.upiId)} · ${esc(doc[noField] || "")}</div></div>`;
       };
 
-      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxMode", "#docTaxRate", "#docCashPaid", "#docUpiPaid"].forEach((sel) => {
+      ["#docDiscType", "#docDiscVal", "#docTaxToggle", "#docTaxMode", "#docTaxRate", "#docCashPaid", "#docUpiPaid", "#docManualTotal"].forEach((sel) => {
         const el = $(sel);
         if (el) {
           el.addEventListener("input", () => { refreshTotals(); updateUpiQr(); });
@@ -1562,8 +1595,21 @@
 
       document.querySelectorAll("[data-edit-line-item]").forEach((btn) =>
         btn.addEventListener("click", () => {
+          syncFields();
           const it = DB.getState().items.find((x) => x.id === btn.dataset.editLineItem);
-          if (it) openItemEditor(it);
+          if (it) openItemEditor(it, (updated) => {
+            if (updated) {
+              const li = doc.items.find((l) => l.itemId === updated.id);
+              if (li) {
+                li.name = updated.name;
+                li.unit = updated.unit || li.unit;
+                li.mrp = Number(updated.mrp || 0);
+                if (!isPur) li.price = Number(updated.price || 0);
+                li.warranty = updated.warranty || "";
+              }
+            }
+            renderBody();
+          });
         })
       );
 
@@ -1689,7 +1735,14 @@
         );
       };
       partyInp.addEventListener("focus", () => showPartyDd(partyInp.value));
-      partyInp.addEventListener("input", () => showPartyDd(partyInp.value));
+      partyInp.addEventListener("input", () => {
+        const typed = partyInp.value.trim().toLowerCase();
+        const curName = String((isPur ? doc.supplierName : doc.customerName) || "").trim().toLowerCase();
+        if (typed !== curName) {
+          doc[isPur ? "supplierId" : "customerId"] = "";
+        }
+        showPartyDd(partyInp.value);
+      });
 
       const searchEl = $("#docItemSearch");
       const dd = $("#docItemDropdown");
@@ -1757,12 +1810,17 @@
       };
       document.addEventListener("click", window._popyDocDdHandler);
 
+      let docSaving = false;
       $("#saveDocBtn").addEventListener("click", () => {
+        if (docSaving) return;
         syncFields();
+        if (!doc.date) doc.date = todayStr();
         doc.items = doc.items.filter((l) => !isBlankLine(l));
         if (!doc.items.length && !(isPur && doc.manualTotal > 0)) {
           return showToast(isPur ? "Add an item OR enter Quick Bill Total." : "Add at least one item.");
         }
+        docSaving = true;
+        $("#saveDocBtn").disabled = true;
         doc.items = doc.items.map((l) => ({
           ...l,
           warrantyUntil: l.warranty ? DB.computeWarrantyUntil(doc.date, l.warranty) : "",
@@ -1813,7 +1871,6 @@
                   const explicitSell = line.sellPrice !== undefined && line.sellPrice !== "" && Number(line.sellPrice) > 0;
                   const upd = {
                     ...prev,
-                    name: line.name,
                     unit: line.unit || prev.unit || "pcs",
                     mrp: Number(line.mrp || prev.mrp || 0),
                     purchasePrice: Number(line.price || prev.purchasePrice || 0),
@@ -1891,10 +1948,13 @@
             <div class="field"><label>MRP (₹)</label><input id="itMrp" class="input" type="number" value="${it.mrp}" /></div>
             <div class="field"><label>Price (₹)</label><input id="itPrice" class="input" type="number" value="${it.price}" /></div>
           </div>
-          <div class="row-3">
-            <div class="field"><label>Stock</label><input id="itStock" class="input" type="number" value="${it.stock}" /></div>
-            <div class="field"><label>Low Alert</label><input id="itLow" class="input" type="number" value="${it.lowStock}" /></div>
+          <div class="row-2">
+            <div class="field"><label>Cost / Purchase Price (₹)</label><input id="itCost" class="input" type="number" min="0" step="any" value="${Number(it.purchasePrice) || 0}" /></div>
             <div class="field"><label>Warranty</label><input id="itWar" class="input" placeholder="e.g. 1y, 6m" value="${esc(it.warranty || "")}" /></div>
+          </div>
+          <div class="row-2">
+            <div class="field"><label>Stock</label><input id="itStock" class="input" type="number" value="${Number(it.stock) || 0}" /></div>
+            <div class="field"><label>Low Alert</label><input id="itLow" class="input" type="number" min="0" value="${Number(it.lowStock) || 0}" /></div>
           </div>
           <button id="saveItemBtn" class="btn btn-primary" style="width:100%" type="button">Save Item</button>
         `
@@ -1935,10 +1995,11 @@
           sku: $("#itSku").value.trim(),
           category: $("#itCat").value.trim() || "General",
           unit: $("#itUnit").value.trim() || "pcs",
-          mrp: Number($("#itMrp").value || 0),
-          price: Number($("#itPrice").value || 0),
+          mrp: posNum($("#itMrp").value),
+          purchasePrice: posNum($("#itCost") ? $("#itCost").value : it.purchasePrice),
+          price: posNum($("#itPrice").value),
           stock: Number($("#itStock").value || 0),
-          lowStock: Number($("#itLow").value || 0),
+          lowStock: posNum($("#itLow").value),
           warranty: $("#itWar").value.trim(),
         };
         DB.upsertRecord("items", savedRec, `${existing ? "Updated" : "Added"} item ${name}`);
@@ -2186,7 +2247,7 @@
       // Savings Badge
       if (savings > 0) {
         ctx.fillStyle = "#dcfce7";
-        ctx.beginPath(); ctx.roundRect(14, y - 4, width - 28, 22, 5); ctx.fill();
+        ctx.fillStyle = "#dcfce7"; drawRoundRect(ctx, 14, y - 4, width - 28, 22, 5); ctx.fill();
         ctx.fillStyle = "#166534";
         ctx.font = "700 11px system-ui, -apple-system, 'Segoe UI', sans-serif";
         ctx.textAlign = "center";
@@ -2389,6 +2450,7 @@
           <div class="inv-totals">
             ${!hidePrices ? `<div class="inv-trow"><span>Subtotal</span><span>${fmtMoney(doc.subtotal)}</span></div>` : ""}
             ${!hidePrices && doc.discountAmount ? `<div class="inv-trow"><span>Discount</span><span>-${fmtMoney(doc.discountAmount)}</span></div>` : ""}
+            ${!hidePrices && doc.taxEnabled && doc.taxMode === "inclusive" ? `<div class="inv-trow"><span>Taxable Value</span><span>${fmtMoney(doc.taxable)}</span></div>` : ""}
             ${!hidePrices && doc.taxEnabled ? `<div class="inv-trow"><span>CGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.cgst)}</span></div><div class="inv-trow"><span>SGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.sgst)}</span></div>` : ""}
             <div class="inv-trow grand"><span>Grand Total</span><span>${fmtMoney(doc.total)}</span></div>
             ${!isEstimate ? `<div class="inv-trow"><span>Paid (${esc(doc.paymentMethod || "Unpaid")})</span><span>${fmtMoney(doc.paidAmount)}</span></div><div class="inv-trow" style="font-weight:800;color:${Number(doc.balanceDue || 0) > 0 ? "#c2410c" : "#15803d"}"><span>Balance Due</span><span>${fmtMoney(doc.balanceDue)}</span></div>` : ""}
@@ -2757,7 +2819,7 @@
       document.querySelectorAll("[data-cancel-bill]").forEach((b) => b.addEventListener("click", () => {
       const doc = state.bills.find((x) => x.id === b.dataset.cancelBill);
       if (!doc || !confirm(`Cancel ${doc.billNo}? Stock & linked payments will be reversed.`)) return;
-      const cancelled = { ...doc, status: "Cancelled" };
+      const cancelled = { ...doc, status: "Cancelled", commissionAmount: 0, balanceDue: 0 };
       const cleanPay = DB.cleanupPaymentsForDoc(doc.id, DB.getState());
       cleanPay.deletedPaymentIds.forEach((pid) => DB.deleteRecord("payments", pid, `Removed payment tied to cancelled ${doc.billNo}`));
       if (cleanPay.updatedPayments.length) DB.batchUpsertRecords("payments", cleanPay.updatedPayments, `Reversed allocation for ${doc.billNo}`);
@@ -2785,14 +2847,22 @@
       if (doc && confirm(`Delete ${doc.estimateNo}?`)) DB.deleteRecord("estimates", doc.id, `Deleted ${doc.estimateNo}`);
     }));
     document.querySelectorAll("[data-convert-est]").forEach((b) => b.addEventListener("click", () => {
-      const est = state.estimates.find((x) => x.id === b.dataset.convertEst);
-      if (!est) return;
+      if (b.disabled) return;
+      b.disabled = true;
+      const est = DB.getState().estimates.find((x) => x.id === b.dataset.convertEst);
+      if (!est || est.convertedBillId) return;
       const s = DB.getState().settings || {};
+      const today = todayStr();
+      const newItems = (est.items || []).map((l) => ({
+        ...l,
+        warrantyUntil: l.warranty ? DB.computeWarrantyUntil(today, l.warranty) : "",
+      }));
       const newBill = {
         ...est,
+        items: newItems,
         id: genId("bill"),
         billNo: nextNumber("bills", s.billPrefix || "PE", "billNo"),
-        date: todayStr(),
+        date: today,
         paidAmount: 0,
         cashPaid: 0,
         upiPaid: 0,
@@ -2920,17 +2990,17 @@
     document.querySelectorAll("[data-bill-filter]").forEach((b) => b.addEventListener("click", () => { billFilter = b.dataset.billFilter; render(); }));
 
     // Non-flickering live search (Bug Fix #7: updates list container only!)
-    on("#billSearchInput", "input", (e) => { billSearch = e.target.value; $("#billListWrap").innerHTML = renderBillsListHtml(state); bindDynamicListClicks(state); });
-    on("#estSearchInput", "input", (e) => { estSearch = e.target.value; $("#estListWrap").innerHTML = renderEstListHtml(state); bindDynamicListClicks(state); });
+    on("#billSearchInput", "input", (e) => { billSearch = e.target.value; $("#billListWrap").innerHTML = renderBillsListHtml(DB.getState()); bindDynamicListClicks(DB.getState()); });
+    on("#estSearchInput", "input", (e) => { estSearch = e.target.value; $("#estListWrap").innerHTML = renderEstListHtml(DB.getState()); bindDynamicListClicks(DB.getState()); });
     on("#addSupplierBtn", "click", () => CRM.openPartyEditor("supplier", null, crmCtx()));
     on("#addCustomerBtn", "click", () => CRM.openPartyEditor("customer", null, crmCtx()));
     document.querySelectorAll("[data-buyer-filter]").forEach((b) => b.addEventListener("click", () => { buyerFilter = b.dataset.buyerFilter; render(); }));
-    on("#udharSearchInput", "input", (e) => { udharSearch = e.target.value; $("#udharListWrap").innerHTML = renderPartyDirectoryHtml("customer", state, udharSearch); bindDynamicListClicks(state); });
-    on("#itemSearchInput", "input", (e) => { itemSearch = e.target.value; $("#itemListWrap").innerHTML = renderItemsListHtml(state); bindDynamicListClicks(state); });
-    on("#purSearchInput", "input", (e) => { purSearch = e.target.value; $("#purListWrap").innerHTML = renderPurchasesListHtml(state); bindDynamicListClicks(state); });
-    on("#supSearchInput", "input", (e) => { supSearch = e.target.value; $("#supListWrap").innerHTML = renderPartyDirectoryHtml("supplier", state, supSearch); bindDynamicListClicks(state); });
-    on("#expSearchInput", "input", (e) => { expSearch = e.target.value; if ($("#expListWrap")) { $("#expListWrap").innerHTML = renderExpensesListHtml(state); bindDynamicListClicks(state); } });
-    on("#warSearchInput", "input", (e) => { warSearch = e.target.value; if ($("#warListWrap")) $("#warListWrap").innerHTML = renderWarrantyListHtml(state); });
+    on("#udharSearchInput", "input", (e) => { udharSearch = e.target.value; $("#udharListWrap").innerHTML = renderPartyDirectoryHtml("customer", DB.getState(), udharSearch); bindDynamicListClicks(DB.getState()); });
+    on("#itemSearchInput", "input", (e) => { itemSearch = e.target.value; $("#itemListWrap").innerHTML = renderItemsListHtml(DB.getState()); bindDynamicListClicks(DB.getState()); });
+    on("#purSearchInput", "input", (e) => { purSearch = e.target.value; $("#purListWrap").innerHTML = renderPurchasesListHtml(DB.getState()); bindDynamicListClicks(DB.getState()); });
+    on("#supSearchInput", "input", (e) => { supSearch = e.target.value; $("#supListWrap").innerHTML = renderPartyDirectoryHtml("supplier", DB.getState(), supSearch); bindDynamicListClicks(DB.getState()); });
+    on("#expSearchInput", "input", (e) => { expSearch = e.target.value; if ($("#expListWrap")) { $("#expListWrap").innerHTML = renderExpensesListHtml(DB.getState()); bindDynamicListClicks(DB.getState()); } });
+    on("#warSearchInput", "input", (e) => { warSearch = e.target.value; if ($("#warListWrap")) $("#warListWrap").innerHTML = renderWarrantyListHtml(DB.getState()); });
 
     // Stock
     on("#newItemBtn", "click", () => openItemEditor());
@@ -2986,7 +3056,7 @@
     $("#themeToggleBtn").addEventListener("click", () => {
       applyTheme(getCurrentTheme() === "dark" ? "light" : "dark");
     });
-    $("#settingsBtn").addEventListener("click", openSettings);
+    $("#settingsBtn").addEventListener("click", () => openSettings("business"));
     $("#statusPill").addEventListener("click", openSyncHealthModal);
     $("#refreshBtn").addEventListener("click", async () => {
       showToast("Syncing…");
@@ -3012,8 +3082,9 @@
 
     if ("serviceWorker" in navigator) {
       let reloading = false;
+      const hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (!reloading) { reloading = true; window.location.reload(); }
+        if (hadController && !reloading) { reloading = true; window.location.reload(); }
       });
       navigator.serviceWorker.register("./sw.js").then((reg) => {
         reg.update().catch(() => {});
@@ -3033,7 +3104,7 @@
     DB.subscribe(() => {
       if (!unlockedSession) return updateHeaderStatus();
       const ae = document.activeElement;
-      const typing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && $("#appMain").contains(ae);
+      const typing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT") && $("#appMain").contains(ae);
       if (typing) updateHeaderStatus();
       else render();
     });

@@ -23,6 +23,7 @@ const TAB_DEFS = {
       "itemsSummary", "itemsJson", "subtotal", "discountType",
       "discountValue", "discountAmount", "taxEnabled", "taxMode", "gstRate",
       "cgst", "sgst", "total", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
+      "allocatedFromPayments", "fifoCash", "fifoUpi",
       "commissionType", "commissionValue", "commissionAmount",
       "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
@@ -44,6 +45,7 @@ const TAB_DEFS = {
       "itemsSummary", "itemsJson", "subtotal",
       "discountType", "discountValue", "discountAmount", "taxEnabled", "taxMode",
       "gstRate", "cgst", "sgst", "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
+      "allocatedFromPayments", "fifoCash", "fifoUpi",
       "paymentMethod", "status", "photoUrl", "photoUrlsJson", "note", "updatedAt", "deleted",
     ],
   },
@@ -86,7 +88,9 @@ const TAB_DEFS = {
 
 const NUMERIC_FIELDS = [
   "subtotal", "discountValue", "discountAmount", "gstRate", "cgst", "sgst",
-  "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue", "mrp", "purchasePrice", "price", "stock", "lowStock",
+  "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
+  "allocatedFromPayments", "fifoCash", "fifoUpi",
+  "mrp", "purchasePrice", "price", "stock", "lowStock",
   "amount", "allocatedAmount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
 ];
 
@@ -220,8 +224,8 @@ function readSheetMap(sheet, headerRow) {
       if (h) obj[h] = row[c];
     }
 
-    let id = String(obj.id || "").trim();
-    const hasData = obj.name || obj.sku || obj.billNo || obj.estimateNo || obj.purchaseNo || obj.title || obj.key;
+    let id = String(obj.id || obj.key || "").trim();
+    const hasData = obj.name || obj.sku || obj.billNo || obj.estimateNo || obj.purchaseNo || obj.title || obj.key || obj.partyName || obj.amount;
     if (!id && !hasData) continue;
 
     if (!id) {
@@ -241,19 +245,27 @@ function readSheetMap(sheet, headerRow) {
   return map;
 }
 
+function sanitizeSheetCell(v) {
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(v)) return "'" + v;
+  return v;
+}
+
 function recordToHeaderRow(rec, headerRow, existingData, isDeleted) {
   return headerRow.map(function (h) {
     if (h === "itemsJson") {
-      return typeof rec.items === "string" ? rec.items : JSON.stringify(rec.items || []);
+      if (rec.items !== undefined) return typeof rec.items === "string" ? rec.items : JSON.stringify(rec.items || []);
+      return (existingData && existingData.itemsJson) ? existingData.itemsJson : "[]";
     }
     if (h === "photoUrlsJson") {
-      return JSON.stringify(Array.isArray(rec.photoUrls) ? rec.photoUrls : []);
+      if (Array.isArray(rec.photoUrls)) return JSON.stringify(rec.photoUrls);
+      return (existingData && existingData.photoUrlsJson) ? existingData.photoUrlsJson : "[]";
     }
     if (h === "allocationsJson") {
-      return JSON.stringify(Array.isArray(rec.allocations) ? rec.allocations : []);
+      if (Array.isArray(rec.allocations)) return JSON.stringify(rec.allocations);
+      return (existingData && existingData.allocationsJson) ? existingData.allocationsJson : "[]";
     }
     if (h === "itemsSummary") {
-      return rec.itemsSummary || buildItemsSummary(rec.items);
+      return rec.itemsSummary || buildItemsSummary(rec.items) || (existingData && existingData.itemsSummary) || "";
     }
     if (h === "deleted") {
       return isDeleted ? "YES" : "NO";
@@ -261,7 +273,10 @@ function recordToHeaderRow(rec, headerRow, existingData, isDeleted) {
     if (h === "updatedAt") {
       return rec.updatedAt || new Date().toISOString();
     }
-    if (rec[h] !== undefined) return rec[h] === null ? "" : rec[h];
+    if (h === "valueJson") {
+      return rec.valueJson !== undefined ? rec.valueJson : (existingData && existingData.valueJson) || "{}";
+    }
+    if (rec[h] !== undefined) return rec[h] === null ? "" : sanitizeSheetCell(rec[h]);
     return existingData && existingData[h] !== undefined ? existingData[h] : "";
   });
 }
@@ -285,6 +300,10 @@ function rowToRecord(obj, headerRow) {
       out[h] = parseNum(obj[h]);
     } else if (h === "taxEnabled") {
       out[h] = obj[h] === true || String(obj[h]).toLowerCase() === "true";
+    } else if (h === "date" && obj[h] instanceof Date) {
+      out[h] = Utilities.formatDate(obj[h], SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone(), "yyyy-MM-dd");
+    } else if (obj[h] instanceof Date) {
+      out[h] = obj[h].toISOString();
     } else {
       out[h] = obj[h] === undefined || obj[h] === null ? "" : obj[h];
     }
@@ -419,6 +438,9 @@ function handleUploadPhoto(payload) {
   }
   const base64Data = String(payload.dataBase64 || "");
   if (!base64Data) return { ok: false, error: "Empty photo data" };
+  if (base64Data.length > Math.ceil((MAX_PHOTO_BYTES * 4) / 3) + 64) {
+    return { ok: false, error: "Photo exceeds 2 MB limit." };
+  }
   const bytes = Utilities.base64Decode(base64Data);
   if (bytes.length > MAX_PHOTO_BYTES) {
     return { ok: false, error: "Photo exceeds 2 MB limit." };
@@ -428,7 +450,11 @@ function handleUploadPhoto(payload) {
   const sub = getOrCreateFolder(root, subName);
   const blob = Utilities.newBlob(bytes, mimeType, fileName);
   const file = sub.createFile(blob);
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (shareErr) {
+    // Workspace domain may restrict public link sharing; keep file safely in Drive
+  }
   const fileId = file.getId();
   return {
     ok: true,

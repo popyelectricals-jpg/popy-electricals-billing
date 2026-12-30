@@ -69,13 +69,13 @@ const TAB_DEFS = {
   },
   Items: {
     headers: [
-      "id", "name", "sku", "category", "unit", "mrp", "purchasePrice", "price",
+      "id", "name", "sku", "category", "unit", "subUnit", "packSize", "subPrice", "mrp", "purchasePrice", "price",
       "stock", "lowStock", "gstRate", "taxMode", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },
   Expenses: {
     headers: [
-      "id", "date", "category", "title", "amount", "paymentMethod", "note", "updatedAt", "deleted",
+      "id", "date", "category", "title", "amount", "paymentMethod", "note", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },
   AuditLog: {
@@ -90,7 +90,7 @@ const NUMERIC_FIELDS = [
   "subtotal", "discountValue", "discountAmount", "gstRate", "cgst", "sgst",
   "total", "manualTotal", "paidAmount", "cashPaid", "upiPaid", "balanceDue",
   "allocatedFromPayments", "fifoCash", "fifoUpi",
-  "mrp", "purchasePrice", "price", "stock", "lowStock",
+  "mrp", "purchasePrice", "price", "packSize", "subPrice", "stock", "lowStock",
   "amount", "allocatedAmount", "openingBalance", "creditLimit", "commissionValue", "commissionAmount",
 ];
 
@@ -207,6 +207,32 @@ function ensureSheet(ss, name, expectedHeaders) {
   return { sheet: sheet, headerRow: headerRow };
 }
 
+const HEADER_ALIASES = {
+  name: "name",
+  "customer name": "name",
+  "buyer name": "name",
+  buyer: "name",
+  "supplier name": "name",
+  supplier: "name",
+  "item name": "name",
+  phone: "phone",
+  "phone number": "phone",
+  mobile: "phone",
+  "mobile number": "phone",
+  contact: "phone",
+  gst: "gstin",
+  gstin: "gstin",
+  address: "address",
+};
+
+const PHONE_FIELDS = ["phone", "customerPhone", "supplierPhone"];
+
+function canonicalHeader(raw) {
+  const s = String(raw || "").trim();
+  const lower = s.toLowerCase();
+  return HEADER_ALIASES[lower] || s;
+}
+
 function readSheetMap(sheet, headerRow) {
   const lastRow = sheet.getLastRow();
   const map = {};
@@ -221,11 +247,16 @@ function readSheetMap(sheet, headerRow) {
     const obj = {};
     for (let c = 0; c < numCols; c++) {
       const h = headerRow[c];
-      if (h) obj[h] = row[c];
+      if (!h) continue;
+      obj[h] = row[c];
+      const canon = canonicalHeader(h);
+      if (canon !== h && (obj[canon] === undefined || obj[canon] === "")) {
+        obj[canon] = row[c];
+      }
     }
 
     let id = String(obj.id || obj.key || "").trim();
-    const hasData = obj.name || obj.sku || obj.billNo || obj.estimateNo || obj.purchaseNo || obj.title || obj.key || obj.partyName || obj.amount;
+    const hasData = obj.name || obj.sku || obj.billNo || obj.estimateNo || obj.purchaseNo || obj.title || obj.key || obj.partyName || obj.amount || obj.phone;
     if (!id && !hasData) continue;
 
     if (!id) {
@@ -276,6 +307,11 @@ function recordToHeaderRow(rec, headerRow, existingData, isDeleted) {
     if (h === "valueJson") {
       return rec.valueJson !== undefined ? rec.valueJson : (existingData && existingData.valueJson) || "{}";
     }
+    if (PHONE_FIELDS.indexOf(h) !== -1) {
+      const pVal = rec[h] !== undefined ? rec[h] : (existingData && existingData[h]);
+      const pStr = pVal === undefined || pVal === null ? "" : String(pVal).replace(/^'+/, "");
+      return pStr ? "'" + pStr : "";
+    }
     if (rec[h] !== undefined) return rec[h] === null ? "" : sanitizeSheetCell(rec[h]);
     return existingData && existingData[h] !== undefined ? existingData[h] : "";
   });
@@ -298,8 +334,10 @@ function rowToRecord(obj, headerRow) {
       out.deleted = String(obj.deleted || "").toUpperCase() === "YES";
     } else if (NUMERIC_FIELDS.indexOf(h) !== -1) {
       out[h] = parseNum(obj[h]);
-    } else if (h === "taxEnabled") {
+    } else if (h === "taxEnabled" || h === "hidePrices") {
       out[h] = obj[h] === true || String(obj[h]).toLowerCase() === "true";
+    } else if (PHONE_FIELDS.indexOf(h) !== -1) {
+      out[h] = obj[h] === undefined || obj[h] === null ? "" : String(obj[h]).replace(/^'+/, "").trim();
     } else if (h === "date" && obj[h] instanceof Date) {
       out[h] = Utilities.formatDate(obj[h], SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone(), "yyyy-MM-dd");
     } else if (obj[h] instanceof Date) {
@@ -361,7 +399,7 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
       return;
     }
     const exTs = parseTs(existing.data.updatedAt);
-    if (delTs > exTs) {
+    if (exTs > 0 && delTs > exTs) {
       const mergedObj = Object.assign({}, existing.data, { updatedAt: new Date(delTs).toISOString() });
       const rowValues = recordToHeaderRow(mergedObj, headerRow, existing.data, true);
       sheet.getRange(existing.rowIndex, 1, 1, headerRow.length).setValues([rowValues]);

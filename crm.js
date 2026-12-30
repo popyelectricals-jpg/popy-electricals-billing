@@ -294,7 +294,7 @@
       document.getElementById("savePayBtn").addEventListener("click", () => {
         const amt = Number(document.getElementById("payAmt").value || 0);
         if (amt <= 0) return ctx.showToast("Enter payment amount > 0.");
-        const saved = {
+        const basePay = {
           ...pay,
           date: document.getElementById("payDate").value,
           amount: amt,
@@ -303,11 +303,22 @@
           note: document.getElementById("payNote").value.trim(),
         };
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-        DB.upsertRecord("payments", saved, `${partyType === "supplier" ? "Paid" : "Received"} ${fmtMoney(amt)} — ${party.name} (${saved.method})`);
+
+        // FIFO: allocate oldest-first across unpaid Bills (or Purchases) with zero double-counting!
+        const alloc = DB.allocatePaymentToDocs(party, partyType, basePay, DB.getState());
+        const saved = {
+          ...basePay,
+          allocatedAmount: alloc.allocatedAmount,
+          allocations: alloc.allocations,
+        };
+        DB.upsertRecord("payments", saved, `${partyType === "supplier" ? "Paid" : "Received"} ${fmtMoney(amt)} — ${party.name} (${saved.method})${alloc.allocations.length ? ` → ${alloc.allocations.length} bill(s)` : ""}`);
+        if (alloc.updatedDocs.length) {
+          DB.batchUpsertRecords(alloc.col, alloc.updatedDocs, `Applied FIFO payment to ${alloc.allocations.map((a) => a.docNo).join(", ")}`);
+        }
         if (ctx.refresh) ctx.refresh();
         const s = DB.getState().settings || {};
         const nextLedger = DB.computePartyLedger(party, partyType, DB.getState());
-        ctx.showToast("Payment saved to ledger & synced!");
+        ctx.showToast(alloc.allocations.length ? `Payment applied to ${alloc.allocations.length} bill(s) (oldest first)!` : "Payment saved to ledger & synced!");
         if (s.enablePaymentReceipt !== false) openPaymentReceiptPng(saved, party, nextLedger.balanceDue, ctx);
         else ctx.closeModal();
       });

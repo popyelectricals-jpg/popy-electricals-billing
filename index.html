@@ -10,7 +10,7 @@
     <link rel="manifest" href="manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
-    <link rel="stylesheet" href="styles.css?v=12" />
+    <link rel="stylesheet" href="styles.css?v=13" />
   </head>
   <body>
     <header class="app-header">
@@ -36,6 +36,10 @@
     <main class="app-main" id="appMain"></main>
 
     <nav class="bottom-nav" aria-label="Primary Navigation">
+      <div class="sidebar-brand desk-only">
+        <img src="logo.png" alt="POPY ELECTRICALS" class="sidebar-logo" />
+        <div class="sidebar-brand-name" id="sidebarBrandName">POPY ELECTRICALS</div>
+      </div>
       <button class="nav-btn active" data-tab="dashboard" type="button">
         <span class="ico">🏠</span><span>Home</span>
       </button>
@@ -52,7 +56,7 @@
         <span class="ico">🚚</span><span>Purchases</span>
       </button>
       <button class="nav-btn" data-tab="reports" type="button">
-        <span class="ico">📈</span><span>Profit</span>
+        <span class="ico">📈</span><span>Reports</span>
       </button>
       <button class="nav-btn desk-only" data-go="udhar" type="button">
         <span class="ico">👥</span><span>Buyers</span>
@@ -86,9 +90,9 @@
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 
-    <script src="config.js?v=12"></script>
-    <script src="db.js?v=12"></script>
-    <script src="crm.js?v=12"></script>
-    <script src="app.js?v=12"></script>
+    <script src="config.js?v=13"></script>
+    <script src="db.js?v=13"></script>
+    <script src="crm.js?v=13"></script>
+    <script src="app.js?v=13"></script>
   </body>
 </html>

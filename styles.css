@@ -571,3 +571,21 @@ button.status-pill { cursor: pointer; }
   .nav-btn .ico { font-size: 19px !important; }
   .nav-btn.active { color: var(--accent) !important; font-weight: 800; }
 }
+
+/* v11 Bigger Button Text & Left-Aligned Desktop Home Quick Actions */
+.btn { font-size: 15px; }
+.btn-sm { font-size: 13px; }
+.quick-actions .btn { font-size: 14px; padding: 0 12px; }
+
+@media (min-width: 900px) {
+  .quick-actions {
+    display: flex !important;
+    justify-content: flex-start !important;
+    gap: 10px !important;
+    flex-wrap: wrap;
+  }
+  .quick-actions .btn {
+    min-width: 128px;
+    padding: 0 18px !important;
+  }
+}

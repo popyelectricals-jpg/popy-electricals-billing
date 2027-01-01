@@ -643,6 +643,26 @@ let itemPageLimit = 40;
         <button class="btn btn-secondary" id="qaNewExp" type="button">+ Expense</button>
       </div>
 
+      <div class="card home-all-sections">
+        <div class="section-head" style="margin-bottom:8px">
+          <h2 style="font-size:15px">All Sections</h2>
+        </div>
+        <div class="hub-grid">
+          <button class="hub-tile" data-home-go="estimates" type="button"><span class="ico">📋</span><span>Estimates</span></button>
+          <button class="hub-tile" data-home-go="bills" type="button"><span class="ico">🧾</span><span>Bills</span></button>
+          <button class="hub-tile" data-home-go="items" type="button"><span class="ico">📦</span><span>Items</span></button>
+          <button class="hub-tile" data-home-go="purchases" type="button"><span class="ico">🚚</span><span>Purchases</span></button>
+          <button class="hub-tile" data-home-go="reports" type="button"><span class="ico">📈</span><span>Reports</span></button>
+          <button class="hub-tile" data-home-go="udhar" type="button"><span class="ico">👥</span><span>Buyers</span></button>
+          <button class="hub-tile" data-home-go="suppliers" type="button"><span class="ico">🏭</span><span>Suppliers</span></button>
+          <button class="hub-tile" data-home-go="reorder" type="button"><span class="ico">⚠️</span><span>Low Stock</span></button>
+          <button class="hub-tile" data-home-go="warranty" type="button"><span class="ico">🛡️</span><span>Warranty</span></button>
+          <button class="hub-tile" data-home-go="expenses" type="button"><span class="ico">💸</span><span>Expenses</span></button>
+          <button class="hub-tile" data-home-go="paylink" type="button"><span class="ico">🔗</span><span>Pay Link</span></button>
+          <button class="hub-tile" data-home-go="settings" type="button"><span class="ico">⚙️</span><span>Settings</span></button>
+        </div>
+      </div>
+
       <div class="kpi-grid">
         <div class="kpi-card income clickable" id="kpiIncome">
           <div class="kpi-label">Today's Income (Collected)</div>
@@ -717,26 +737,6 @@ let itemPageLimit = 40;
               </div>`).join("")
             : `<div class="muted">No bills yet. Tap <b>+ Bill</b> to start.</div>`
         }
-      </div>
-
-      <div class="card home-all-sections">
-        <div class="section-head" style="margin-bottom:8px">
-          <h2 style="font-size:15px">All Sections</h2>
-        </div>
-        <div class="hub-grid">
-          <button class="hub-tile" data-home-go="estimates" type="button"><span class="ico">📋</span><span>Estimates</span></button>
-          <button class="hub-tile" data-home-go="bills" type="button"><span class="ico">🧾</span><span>Bills</span></button>
-          <button class="hub-tile" data-home-go="items" type="button"><span class="ico">📦</span><span>Items</span></button>
-          <button class="hub-tile" data-home-go="purchases" type="button"><span class="ico">🚚</span><span>Purchases</span></button>
-          <button class="hub-tile" data-home-go="reports" type="button"><span class="ico">📈</span><span>Reports</span></button>
-          <button class="hub-tile" data-home-go="udhar" type="button"><span class="ico">👥</span><span>Buyers</span></button>
-          <button class="hub-tile" data-home-go="suppliers" type="button"><span class="ico">🏭</span><span>Suppliers</span></button>
-          <button class="hub-tile" data-home-go="reorder" type="button"><span class="ico">⚠️</span><span>Low Stock</span></button>
-          <button class="hub-tile" data-home-go="warranty" type="button"><span class="ico">🛡️</span><span>Warranty</span></button>
-          <button class="hub-tile" data-home-go="expenses" type="button"><span class="ico">💸</span><span>Expenses</span></button>
-          <button class="hub-tile" data-home-go="paylink" type="button"><span class="ico">🔗</span><span>Pay Link</span></button>
-          <button class="hub-tile" data-home-go="settings" type="button"><span class="ico">⚙️</span><span>Settings</span></button>
-        </div>
       </div>
     `;
   }
@@ -1094,35 +1094,45 @@ let itemPageLimit = 40;
       (i) => i.name
     );
     if (!list.length) return `<div class="empty-state">No items found. Tap <b>+ Add Item</b>, <b>Sync Sheet</b>, or <b>Load Starters</b>.</div>`;
+    // Precompute total sold qty per item across all non-cancelled bills
+    const soldMap = new Map();
+    (state.bills || []).forEach((b) => {
+      if (!b || b.status === "Cancelled") return;
+      (b.items || []).forEach((l) => {
+        if (!l || !l.itemId) return;
+        soldMap.set(l.itemId, Math.round(((soldMap.get(l.itemId) || 0) + Number(l.qty || 0)) * 1000) / 1000);
+      });
+    });
     const visible = list.slice(0, itemPageLimit);
     const moreCount = list.length - visible.length;
     return visible.map((it) => {
       const isLow = Number(it.stock || 0) < 0 || (Number(it.lowStock || 0) > 0 && Number(it.stock || 0) <= Number(it.lowStock || 0));
+      const soldQty = soldMap.get(it.id) || 0;
       return `
-        <div class="rec-card">
+        <div class="rec-card item-card-compact">
           <div class="rec-top">
             <div class="rec-left">
               ${it.photoUrl ? `<img src="${esc(it.photoUrl)}" class="rec-thumb" data-zoom="${esc(it.photoUrl)}" data-ztitle="${esc(it.name)}" alt="Item" />` : ""}
-              <div>
+              <div style="min-width:0">
                 <div class="rec-title">${esc(it.name)}</div>
                 <div class="rec-meta">${esc(it.sku || "No SKU")} · ${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
-                <div>
+                <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px">
                   <span class="badge ${isLow ? "low" : "paid"}">Stock: ${it.stock}${it.subUnit && Number(it.packSize || 0) > 0 ? ` (${Math.round(Number(it.stock || 0) * Number(it.packSize) * 100) / 100} ${esc(it.subUnit)})` : ""}</span>
+                  <span class="badge info">Sold: ${soldQty}</span>
                   ${it.warranty ? `<span class="badge info">War: ${esc(it.warranty)}</span>` : ""}
                 </div>
               </div>
             </div>
-            <div class="rec-amount">
-              <div class="total item-price-red">${fmtMoney(it.price)}</div>
-              <div class="muted" style="text-decoration:line-through">MRP ${fmtMoney(it.mrp)}</div>
+            <div class="item-top-right">
+              <div class="item-top-actions">
+                <button class="btn btn-secondary btn-sm" data-edit-item="${esc(it.id)}" type="button">Edit</button>
+                <button class="btn btn-danger btn-sm" data-delete-item="${esc(it.id)}" type="button">Delete</button>
+              </div>
+              <div class="rec-amount">
+                <div class="total item-price-red">${fmtMoney(it.price)}</div>
+                <div class="muted" style="text-decoration:line-through">MRP ${fmtMoney(it.mrp)}</div>
+              </div>
             </div>
-          </div>
-          <div class="rec-actions">
-            <button class="btn btn-secondary btn-sm" data-stock-adj="${esc(it.id)}" data-delta="-1" type="button">-1</button>
-            <button class="btn btn-secondary btn-sm" data-stock-adj="${esc(it.id)}" data-delta="1" type="button">+1</button>
-            <button class="btn btn-secondary btn-sm" data-stock-adj="${esc(it.id)}" data-delta="10" type="button">+10</button>
-            <button class="btn btn-secondary btn-sm" data-edit-item="${esc(it.id)}" type="button">Edit</button>
-            <button class="btn btn-danger btn-sm" data-delete-item="${esc(it.id)}" type="button">Delete</button>
           </div>
         </div>`;
     }).join("") + (moreCount > 0 ? `<button id="itemsShowMoreBtn" class="btn btn-secondary" style="width:100%;margin-top:6px" type="button">Show More (${moreCount} more items)</button>` : "");

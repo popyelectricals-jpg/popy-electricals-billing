@@ -84,6 +84,9 @@ const TAB_DEFS = {
   Settings: {
     headers: ["key", "valueJson", "updatedAt"],
   },
+  RecycleBin: {
+    headers: ["id", "col", "label", "deletedAt", "expiresAt", "dataJson"],
+  },
 };
 
 const NUMERIC_FIELDS = [
@@ -407,14 +410,90 @@ function mergeTab(ss, tabName, incomingRecords, incomingDeletedIds) {
     }
   });
 
+const BIN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function moveRowToRecycleBin(ss, tabName, id, recData, delTs) {
+  const ensured = ensureSheet(ss, "RecycleBin", TAB_DEFS.RecycleBin.headers);
+  const binSheet = ensured.sheet;
+  const binHeaders = ensured.headerRow;
+  const binMap = readSheetMap(binSheet, binHeaders);
+  const nowMs = Date.now();
+  const ts = delTs || nowMs;
+  if (nowMs - ts > BIN_TTL_MS) return; // Already older than 30 days — don't store
+  const label = (recData && (recData.billNo || recData.estimateNo || recData.purchaseNo || recData.name || recData.title)) || id;
+  const entry = {
+    id: String(id),
+    col: tabName,
+    label: String(label),
+    deletedAt: new Date(ts).toISOString(),
+    expiresAt: new Date(ts + BIN_TTL_MS).toISOString(),
+    dataJson: JSON.stringify(recData || {}),
+  };
+  const rowVals = binHeaders.map(function (h) { return entry[h] !== undefined ? entry[h] : ""; });
+  if (binMap[id]) {
+    binSheet.getRange(binMap[id].rowIndex, 1, 1, binHeaders.length).setValues([rowVals]);
+  } else {
+    binSheet.appendRow(rowVals);
+  }
+}
+
+function removeFromRecycleBin(ss, id) {
+  const sheet = ss.getSheetByName("RecycleBin");
+  if (!sheet || sheet.getLastRow() <= 1) return;
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const headerRow = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || "").trim(); });
+  const idIdx = headerRow.indexOf("id");
+  if (idIdx < 0) return;
+  const vals = sheet.getRange(2, 1, sheet.getLastRow() - 1, lastCol).getValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (String(vals[i][idIdx] || "").trim() === String(id)) {
+      sheet.deleteRow(i + 2);
+    }
+  }
+}
+
+function readAndPurgeRecycleBin(ss, tabName) {
+  const ensured = ensureSheet(ss, "RecycleBin", TAB_DEFS.RecycleBin.headers);
+  const binSheet = ensured.sheet;
+  const binHeaders = ensured.headerRow;
+  const binMap = readSheetMap(binSheet, binHeaders);
+  const nowMs = Date.now();
+  const rowsToDelete = [];
+  const activeTombstones = {};
+  Object.keys(binMap).forEach(function (id) {
+    const d = binMap[id].data;
+    const delTs = parseTs(d.deletedAt);
+    if (delTs && nowMs - delTs > BIN_TTL_MS) {
+      rowsToDelete.push(binMap[id].rowIndex);
+    } else if (String(d.col || "") === String(tabName || "")) {
+      activeTombstones[id] = { deletedAt: d.deletedAt || new Date().toISOString() };
+    }
+  });
+  rowsToDelete.sort(function (a, b) { return b - a; }).forEach(function (r) { binSheet.deleteRow(r); });
+  return activeTombstones;
+}
+
   const records = [];
-  const mergedDeletedIds = {};
+  const mergedDeletedIds = readAndPurgeRecycleBin(ss, tabName);
+  const rowsToRemove = [];
   Object.keys(existingMap).forEach(function (id) {
     const parsed = rowToRecord(existingMap[id].data, headerRow);
     if (parsed.deleted) {
-      mergedDeletedIds[id] = { deletedAt: parsed.updatedAt || new Date().toISOString() };
+      const delTs = parseTs(parsed.updatedAt) || Date.now();
+      moveRowToRecycleBin(ss, tabName, id, parsed, delTs);
+      mergedDeletedIds[id] = { deletedAt: new Date(delTs).toISOString() };
+      rowsToRemove.push(existingMap[id].rowIndex);
     } else {
       records.push(parsed);
+    }
+  });
+  // Physically remove deleted rows from live tabs (bottom-up so row indices never shift!)
+  rowsToRemove.sort(function (a, b) { return b - a; }).forEach(function (r) { sheet.deleteRow(r); });
+  // If a record was restored (present in active records), remove it from RecycleBin
+  records.forEach(function (rec) {
+    if (rec && rec.id && mergedDeletedIds[rec.id]) {
+      removeFromRecycleBin(ss, rec.id);
+      delete mergedDeletedIds[rec.id];
     }
   });
   return { records: records, deletedIds: mergedDeletedIds };

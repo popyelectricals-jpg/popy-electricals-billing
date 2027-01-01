@@ -757,6 +757,32 @@ button.status-pill { cursor: pointer; }
   .inv-table td:last-child, .inv-trow span:last-child { white-space: nowrap; }
 }
 
+/* v27 Compact Item Cards (matches annotated sketch: Stock + Sold, Edit + Delete on top row) */
+.item-card-compact { padding: 10px 12px; margin-bottom: 8px; }
+.item-top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.item-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.item-top-actions .btn-sm {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+@media (max-width: 520px) {
+  .item-top-right {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 5px;
+  }
+}
+
 /* v16 Bright Uncluttered Add Items Panel */
 .add-items-panel {
   background: color-mix(in srgb, var(--accent) 7%, var(--surface));

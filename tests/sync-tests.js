@@ -562,4 +562,29 @@ test("45. app.js fixes boot gate freeze, refreshAll force, confirmClose reset, a
   assert.ok(src.includes("setTimeout(() => URL.revokeObjectURL(url), 1000);"));
 });
 
+test("46. db.js initFirebase includes 3s auth watchdog to prevent Checking secure session hang", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../db.js"), "utf8");
+  assert.ok(src.includes("const authWatchdog = setTimeout("));
+  assert.ok(src.includes("clearTimeout(authWatchdog);"));
+});
+
+test("47. app.js compact item card shows Sold badge + top Edit/Delete (no bottom -1/+1/+10 row)", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes("item-card-compact"));
+  assert.ok(src.includes("Sold: ${soldQty}"));
+  assert.ok(src.includes("item-top-actions"));
+  assert.ok(!src.includes('data-stock-adj="${esc(it.id)}" data-delta="-1"'));
+});
+
+test("48. Code.gs moves deleted rows to 30-day RecycleBin tab & deletes them bottom-up", () => {
+  const fs = require("fs");
+  const code = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(code.includes("RecycleBin: {"));
+  assert.ok(code.includes("function moveRowToRecycleBin("));
+  assert.ok(code.includes("function readAndPurgeRecycleBin("));
+  assert.ok(code.includes("sheet.deleteRow(r)"));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

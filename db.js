@@ -1170,7 +1170,21 @@
       fbDb = window.firebase.firestore();
       fbDb.enablePersistence({ synchronizeTabs: true }).catch(() => {});
 
+      // 3-second fail-safe watchdog so "Checking secure session…" never hangs on slow/offline networks
+      let authResolved = false;
+      const authWatchdog = setTimeout(() => {
+        if (authResolved) return;
+        syncStatus.authReady = true;
+        if (fbAuth && fbAuth.currentUser) {
+          syncStatus.userEmail = fbAuth.currentUser.email || "";
+        }
+        notify();
+        if (authChangeHandler) authChangeHandler(fbAuth ? fbAuth.currentUser : null);
+      }, 3000);
+
       fbAuth.onAuthStateChanged((user) => {
+        authResolved = true;
+        clearTimeout(authWatchdog);
         syncStatus.authReady = true;
         syncStatus.userEmail = user ? user.email || "" : "";
         if (user) attachFirestoreListeners();

@@ -235,6 +235,7 @@ let itemPageLimit = 40;
           ${pinIssue ? `<div class="muted" style="margin-bottom:6px">Auto-sync paused to avoid locking the sheet. Check <b>TEAM_PIN</b> in Apps Script → Project Settings → Script Properties and enter the exact same value using <b>Set TEAM_PIN</b>.</div>` : ""}
           <div class="muted">Last sync: ${st.lastSyncAt ? esc(new Date(st.lastSyncAt).toLocaleString("en-IN")) : "Never"}</div>
           <div class="muted" style="font-size:11.5px;margin-top:3px">⚡ Smart Delta Sync active · Offline cache: LocalStorage + IndexedDB</div>
+          ${st.storageNote ? `<div class="muted" style="font-size:11.5px;margin-top:4px">ℹ️ ${esc(st.storageNote)}</div>` : ""}
         </div>
         <div class="row-2" style="margin-bottom:8px">
           <button id="shRetryBtn" class="btn ${pinIssue ? "btn-secondary" : "btn-primary"}" type="button">Sync Now (Fast)</button>

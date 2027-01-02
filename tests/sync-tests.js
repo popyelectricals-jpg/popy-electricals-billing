@@ -640,4 +640,36 @@ test("53. v29 classic A4 GST Tax Invoice has no War. column, inline warranty & d
   assert.ok(css.includes("#printArea,"));
 });
 
+test("54. DB.filterDelta returns full set when sinceMs=0 and only newer records/tombstones otherwise", () => {
+  const recs = [
+    { id: "old", updatedAt: "2027-01-01T00:00:00.000Z" },
+    { id: "new", updatedAt: "2027-01-02T10:00:00.000Z" },
+  ];
+  const dels = {
+    dOld: { deletedAt: "2027-01-01T00:00:00.000Z" },
+    dNew: { deletedAt: "2027-01-02T10:05:00.000Z" },
+  };
+  const full = db.filterDelta(recs, dels, 0);
+  assert.strictEqual(full.records.length, 2);
+  assert.strictEqual(Object.keys(full.deletedIds).length, 2);
+  const since = Date.parse("2027-01-02T09:00:00.000Z");
+  const delta = db.filterDelta(recs, dels, since);
+  assert.deepStrictEqual(delta.records.map((r) => r.id), ["new"]);
+  assert.deepStrictEqual(Object.keys(delta.deletedIds), ["dNew"]);
+});
+
+test("55. v31 adds IndexedDB offline cache, Smart Delta Sync cursors, Code.gs syncDelta & Full Sync UI", () => {
+  const fs = require("fs");
+  const dbSrc = fs.readFileSync(require("path").join(__dirname, "../db.js"), "utf8");
+  const appSrc = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  const gsSrc = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(dbSrc.includes("popy_electricals_idb"));
+  assert.ok(dbSrc.includes("lastFirestoreSyncAt"));
+  assert.ok(dbSrc.includes("lastSheetsSyncAt"));
+  assert.ok(dbSrc.includes('action: useDelta ? "syncDelta" : "syncAll"'));
+  assert.ok(gsSrc.includes('action === "syncDelta"'));
+  assert.ok(gsSrc.includes("deltaSupported: true"));
+  assert.ok(appSrc.includes('id="shFullSyncBtn"'));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

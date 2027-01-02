@@ -1105,6 +1105,7 @@ let itemPageLimit = 40;
     });
     const visible = list.slice(0, itemPageLimit);
     const moreCount = list.length - visible.length;
+    const showMrpItems = Boolean((DB.getState().settings || {}).showMrpOnItems);
     return visible.map((it) => {
       const isLow = Number(it.stock || 0) < 0 || (Number(it.lowStock || 0) > 0 && Number(it.stock || 0) <= Number(it.lowStock || 0));
       const soldQty = soldMap.get(it.id) || 0;
@@ -1115,7 +1116,7 @@ let itemPageLimit = 40;
               ${it.photoUrl ? `<img src="${esc(it.photoUrl)}" class="rec-thumb" data-zoom="${esc(it.photoUrl)}" data-ztitle="${esc(it.name)}" alt="Item" />` : ""}
               <div style="min-width:0">
                 <div class="rec-title">${esc(it.name)}</div>
-                <div class="rec-meta">${esc(it.sku || "No SKU")} · ${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
+                <div class="rec-meta">${it.sku ? "HSN: " + esc(it.sku) + " · " : ""}${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
                 <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px">
                   <span class="badge ${isLow ? "low" : "paid"}">Stock: ${it.stock}${it.subUnit && Number(it.packSize || 0) > 0 ? ` (${Math.round(Number(it.stock || 0) * Number(it.packSize) * 100) / 100} ${esc(it.subUnit)})` : ""}</span>
                   <span class="badge info">Sold: ${soldQty}</span>
@@ -1130,7 +1131,7 @@ let itemPageLimit = 40;
               </div>
               <div class="rec-amount">
                 <div class="total item-price-red">${fmtMoney(it.price)}</div>
-                <div class="muted" style="text-decoration:line-through">MRP ${fmtMoney(it.mrp)}</div>
+                ${showMrpItems ? `<div class="muted" style="text-decoration:line-through">MRP ${fmtMoney(it.mrp)}</div>` : ""}
               </div>
             </div>
           </div>
@@ -1221,7 +1222,7 @@ let itemPageLimit = 40;
           <button class="btn btn-primary btn-sm" id="newItemBtn" type="button">+ Add</button>
         </div>
       </div>
-      <div class="search-bar"><input id="itemSearchInput" class="input" placeholder="Search item name, SKU, category…" value="${esc(itemSearch)}" /></div>
+      <div class="search-bar"><input id="itemSearchInput" class="input" placeholder="Search item name, HSN, category…" value="${esc(itemSearch)}" /></div>
       <div class="chips">${cats.map((c) => `<button class="chip ${itemCategory === c ? "active" : ""}" data-item-cat="${esc(c)}" type="button">${esc(c)}</button>`).join("")}</div>
       <div id="itemListWrap">${renderItemsListHtml(state)}</div>`;
   }
@@ -1436,7 +1437,7 @@ let itemPageLimit = 40;
                   <span style="font-size:11px;font-weight:700;opacity:0.85;text-transform:none;letter-spacing:0">${allItems.length} in catalog</span>
                 </div>
                 <div class="picker-wrap">
-                  <input id="docItemSearch" name="popy_item_lookup" class="input" placeholder="Search item name or SKU to add…" autocomplete="nope" spellcheck="false" data-lpignore="true" />
+                  <input id="docItemSearch" name="popy_item_lookup" class="input" placeholder="Search item name or HSN to add…" autocomplete="nope" spellcheck="false" data-lpignore="true" />
                   <div id="docItemDropdown" class="picker-dropdown hidden"></div>
                 </div>
                 <div class="add-items-actions">
@@ -1469,14 +1470,14 @@ let itemPageLimit = 40;
                   <div><label class="muted">Rate (₹)</label><input class="input" style="min-height:35px" type="number" step="any" data-lf="price" value="${l.price || 0}" /></div>
                 </div>
                 `}
-                ${isBill ? `<div class="muted" style="margin-top:4px">Warranty: <input data-lf="warranty" style="width:74px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:2px 6px" value="${esc(l.warranty || "")}" placeholder="e.g. 1y"/></div>` : ""}
+                ${isBill && s.showWarrantyField !== false ? `<div class="muted" style="margin-top:4px">Warranty: <input data-lf="warranty" style="width:74px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:2px 6px" value="${esc(l.warranty || "")}" placeholder="e.g. 1y"/></div>` : ""}
               </div>`).join("")}
           </div>
 
-          <div class="row-2" style="margin-top:8px">
+          ${s.showDiscountOnBills !== false ? `<div class="row-2" style="margin-top:8px">
             <div class="field"><label>Discount Type</label><select id="docDiscType" class="select"><option value="flat" ${doc.discountType === "flat" ? "selected" : ""}>Flat (₹)</option><option value="percent" ${doc.discountType === "percent" ? "selected" : ""}>Percent (%)</option></select></div>
             <div class="field"><label>Discount</label><input id="docDiscVal" class="input" type="number" step="any" value="${doc.discountValue}" /></div>
-          </div>
+          </div>` : `<input type="hidden" id="docDiscType" value="flat"/><input type="hidden" id="docDiscVal" value="0"/>`}
           <div class="switch-row">
             <div><div style="font-weight:700;font-size:13px">Apply GST (CGST + SGST)</div><div class="muted">${doc.taxMode === "inclusive" ? "GST included inside price (total unchanged)" : "Add GST on top of price"}</div></div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -1762,7 +1763,10 @@ let itemPageLimit = 40;
               showToast(`Last sold price applied: ${fmtMoney(last.price)} (${last.billNo})`);
             }
           }
-          pushFilledLine({ itemId: it.id, name: it.name, qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
+          if (isBill && s.warnOutOfStock !== false && Number(it.stock || 0) <= 0) {
+            showToast(`⚠ Low/Zero stock: ${it.name} (Stock: ${it.stock})`);
+          }
+          pushFilledLine({ itemId: it.id, name: it.name, hsn: it.sku || "", qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
         }
         renderBody();
       };
@@ -2112,7 +2116,7 @@ let itemPageLimit = 40;
           </div>
           <div class="field"><label>Item Name</label><input id="itName" class="input" value="${esc(it.name)}" /></div>
           <div class="row-2">
-            <div class="field"><label>SKU</label><input id="itSku" class="input" value="${esc(it.sku)}" /></div>
+            <div class="field"><label>HSN Code</label><input id="itSku" class="input" placeholder="e.g. 8544, 8536, 9405" value="${esc(it.sku)}" /></div>
             <div class="field"><label>Category</label><input id="itCat" class="input" value="${esc(it.category)}" /></div>
           </div>
           <div class="row-3">
@@ -2659,7 +2663,7 @@ let itemPageLimit = 40;
             <div style="font-size:14px;font-weight:800">${esc(doc.customerName || "Walk-in Customer")}</div>
             ${doc.customerPhone ? `<div>Phone: ${esc(doc.customerPhone)}</div>` : ""}
             ${doc.customerAddress ? `<div>${esc(doc.customerAddress)}</div>` : ""}
-            ${doc.customerGstin ? `<div>GSTIN: ${esc(doc.customerGstin)}</div>` : ""}
+            ${doc.customerGstin && s.showGstinOnBills !== false ? `<div>GSTIN: ${esc(doc.customerGstin)}</div>` : ""}
           </div>
           <div class="inv-meta-box">
             <div class="inv-meta-title">${isEstimate ? "Estimate Details" : "Invoice Details"}</div>
@@ -2673,12 +2677,12 @@ let itemPageLimit = 40;
           <thead>
             ${hidePrices
               ? `<tr><th style="width:40px">#</th><th>Item Description</th><th style="width:120px;text-align:right">Qty</th></tr>`
-              : `<tr><th style="width:36px">#</th><th>Item Description</th><th style="width:68px">Qty</th><th style="width:76px">MRP</th><th style="width:76px">Rate</th><th style="width:64px">War.</th><th style="width:92px;text-align:right">Amount</th></tr>`}
+              : `<tr><th style="width:36px">#</th><th>Item Description</th>${doc.taxEnabled && s.showHsnOnBills !== false ? `<th style="width:68px">HSN</th>` : ""}<th style="width:64px">Qty</th>${s.showMrpOnBills !== false ? `<th style="width:72px">MRP</th>` : ""}<th style="width:72px">Rate</th>${s.showWarrantyField !== false ? `<th style="width:58px">War.</th>` : ""}<th style="width:88px;text-align:right">Amount</th></tr>`}
           </thead>
           <tbody>
             ${items.map((l, i) => hidePrices
               ? `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td style="text-align:right"><b>${l.qty} ${esc(l.unit || "pcs")}</b></td></tr>`
-              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td><td>${l.qty} ${esc(l.unit || "pcs")}</td><td>${Number(l.mrp || 0) > 0 ? fmtMoney(l.mrp) : "—"}</td><td>${fmtMoney(l.price)}</td><td>${esc(l.warranty || "—")}</td><td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
+              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td>${doc.taxEnabled && s.showHsnOnBills !== false ? `<td>${esc(l.hsn || l.sku || "—")}</td>` : ""}<td>${l.qty} ${esc(l.unit || "pcs")}</td>${s.showMrpOnBills !== false ? `<td>${Number(l.mrp || 0) > 0 ? fmtMoney(l.mrp) : "—"}</td>` : ""}<td>${fmtMoney(l.price)}</td>${s.showWarrantyField !== false ? `<td>${esc(l.warranty || "—")}</td>` : ""}<td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
             ).join("")}
           </tbody>
         </table>
@@ -2686,26 +2690,28 @@ let itemPageLimit = 40;
         <div class="inv-bottom">
           <div class="inv-words">
             <div class="inv-meta-title">Amount in Words</div>
-            <div style="font-weight:700;color:#0f172a;margin-bottom:6px">${esc(DB.numberToIndianWords(doc.total))}</div>
-            ${savings > 0 ? `<div class="inv-save">You Saved ${fmtMoney(savings)} on MRP!</div>` : ""}
-            ${s.upiId && !isEstimate ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=4&data=${encodeURIComponent(`upi://pay?pa=${s.upiId}&pn=${s.upiName || s.businessName || "POPY ELECTRICALS"}&am=${Number(doc.balanceDue > 0 ? doc.balanceDue : doc.total || 0).toFixed(2)}&cu=INR&tn=${docNo}`)}" alt="UPI QR" style="width:72px;height:72px;border:1px solid #cbd5e1;border-radius:6px" onerror="this.style.display='none'"/><div><b>Scan to Pay via UPI</b><br/>${esc(s.upiId)}</div></div>` : ""}
+            <div style="font-weight:700;color:#0f172a;margin-bottom:6px">${esc(DB.numberToIndianWords(s.enableRoundOff ? Math.round(Number(doc.total || 0)) : doc.total))}</div>
+            ${savings > 0 && s.showMrpOnBills !== false ? `<div class="inv-save">You Saved ${fmtMoney(savings)} on MRP!</div>` : ""}
+            ${s.upiId && !isEstimate && s.showQrOnPrint !== false ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=4&data=${encodeURIComponent(`upi://pay?pa=${s.upiId}&pn=${s.upiName || s.businessName || "POPY ELECTRICALS"}&am=${Number(doc.balanceDue > 0 ? doc.balanceDue : doc.total || 0).toFixed(2)}&cu=INR&tn=${docNo}`)}" alt="UPI QR" style="width:72px;height:72px;border:1px solid #cbd5e1;border-radius:6px" onerror="this.style.display='none'"/><div><b>Scan to Pay via UPI</b><br/>${esc(s.upiId)}</div></div>` : ""}
             ${doc.note ? `<div style="margin-top:8px;white-space:pre-wrap"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
           </div>
           <div class="inv-totals">
             ${!hidePrices ? `<div class="inv-trow"><span>Subtotal</span><span>${fmtMoney(doc.subtotal)}</span></div>` : ""}
-            ${!hidePrices && doc.discountAmount ? `<div class="inv-trow"><span>Discount</span><span>-${fmtMoney(doc.discountAmount)}</span></div>` : ""}
+            ${!hidePrices && doc.discountAmount && s.showDiscountOnBills !== false ? `<div class="inv-trow"><span>Discount</span><span>-${fmtMoney(doc.discountAmount)}</span></div>` : ""}
             ${!hidePrices && doc.taxEnabled && doc.taxMode === "inclusive" ? `<div class="inv-trow"><span>Taxable Value</span><span>${fmtMoney(doc.taxable)}</span></div>` : ""}
             ${!hidePrices && doc.taxEnabled ? `<div class="inv-trow"><span>CGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.cgst)}</span></div><div class="inv-trow"><span>SGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.sgst)}</span></div>` : ""}
-            <div class="inv-trow grand"><span>Grand Total</span><span>${fmtMoney(doc.total)}</span></div>
+            ${s.enableRoundOff && Math.abs(Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) >= 0.01 ? `<div class="inv-trow"><span>Round Off</span><span>${(Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) >= 0 ? "+" : ""}${fmtMoney(Math.round((Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) * 100) / 100)}</span></div>` : ""}
+            <div class="inv-trow grand"><span>Grand Total</span><span>${fmtMoney(s.enableRoundOff ? Math.round(Number(doc.total || 0)) : doc.total)}</span></div>
             ${!isEstimate ? `<div class="inv-trow"><span>Paid (${esc(doc.paymentMethod || "Unpaid")})</span><span>${fmtMoney(doc.paidAmount)}</span></div><div class="inv-trow" style="font-weight:800;color:${Number(doc.balanceDue || 0) > 0 ? "#c2410c" : "#15803d"}"><span>Balance Due</span><span>${fmtMoney(doc.balanceDue)}</span></div>` : ""}
           </div>
         </div>
 
         <div class="inv-foot">
-          <div style="max-width:60%">
+          <div style="max-width:52%">
             <b>Terms & Conditions:</b><br/>
             ${esc(s.termsText || "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.")}
           </div>
+          ${s.showCustomerSign ? `<div class="inv-sign"><div style="visibility:hidden">Sign</div><div class="inv-sign-line">Customer Signature</div></div>` : ""}
           <div class="inv-sign">
             <div>For <b>${esc(s.businessName || "POPY ELECTRICALS")}</b></div>
             <div class="inv-sign-line">Authorized Signatory</div>
@@ -2790,6 +2796,18 @@ let itemPageLimit = 40;
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Standalone Payment Receipt PNG</div><div class="muted">Auto-generate receipt when payment is logged</div></div><input id="togPayRec" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enablePaymentReceipt !== false ? "checked" : ""}/></div>
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Hide Unit Prices on New Estimates</div><div class="muted">Default anti-competitor mode (Name + Qty + Total only)</div></div><input id="togEstHide" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.defaultEstimateHidePrices ? "checked" : ""}/></div>
         <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Daily Cash / Galla Close (Future)</div><div class="muted">Show daily cash drawer closing tally on Home</div></div><input id="togGalla" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableGallaClose ? "checked" : ""}/></div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:10px 0"/>
+        <div style="font-weight:800;font-size:12.5px;color:var(--muted);text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px">Items & Bill Display Options</div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show MRP on Items List</div><div class="muted">Off = cleaner compact item cards</div></div><input id="togMrpItems" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showMrpOnItems ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show MRP on Bills & Print</div><div class="muted">Display MRP column on invoices</div></div><input id="togMrpBills" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showMrpOnBills !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show Discount on Bills</div><div class="muted">Enable discount box while billing</div></div><input id="togDiscBills" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showDiscountOnBills !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show HSN on Bills & Print</div><div class="muted">Include HSN column on GST Tax Invoice</div></div><input id="togHsnBills" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showHsnOnBills !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show Warranty Field</div><div class="muted">Show warranty input on Bill lines & Print</div></div><input id="togWarField" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showWarrantyField !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Auto-Round Off Grand Total</div><div class="muted">Round ₹1,234.60 → ₹1,235 on Print</div></div><input id="togRoundOff" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.enableRoundOff ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show UPI QR on A4 Print</div><div class="muted">Embed scannable QR on printed bills</div></div><input id="togQrPrint" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showQrOnPrint !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show Customer Signature on A4</div><div class="muted">Adds signature line for credit/Udhar bills</div></div><input id="togCustSign" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showCustomerSign ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Show Buyer GSTIN on Bills & Print</div><div class="muted">Display buyer GSTIN on B2B invoices</div></div><input id="togGstinBills" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.showGstinOnBills !== false ? "checked" : ""}/></div>
+        <div class="switch-row"><div><div style="font-weight:700;font-size:13px">Out-of-Stock Warning on Billing</div><div class="muted">Toast alert when billing at 0 or negative stock</div></div><input id="togWarnOos" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${s.warnOutOfStock !== false ? "checked" : ""}/></div>
         <div class="muted" style="text-align:center;margin-top:8px">All feature toggles auto-save instantly.</div>
       `;
     } else if (tab === "logs") {
@@ -2922,10 +2940,20 @@ let itemPageLimit = 40;
           enablePaymentReceipt: $("#togPayRec").checked,
           defaultEstimateHidePrices: $("#togEstHide").checked,
           enableGallaClose: $("#togGalla") ? $("#togGalla").checked : false,
+          showMrpOnItems: $("#togMrpItems") ? $("#togMrpItems").checked : false,
+          showMrpOnBills: $("#togMrpBills") ? $("#togMrpBills").checked : true,
+          showDiscountOnBills: $("#togDiscBills") ? $("#togDiscBills").checked : true,
+          showHsnOnBills: $("#togHsnBills") ? $("#togHsnBills").checked : true,
+          showWarrantyField: $("#togWarField") ? $("#togWarField").checked : true,
+          enableRoundOff: $("#togRoundOff") ? $("#togRoundOff").checked : false,
+          showQrOnPrint: $("#togQrPrint") ? $("#togQrPrint").checked : true,
+          showCustomerSign: $("#togCustSign") ? $("#togCustSign").checked : false,
+          showGstinOnBills: $("#togGstinBills") ? $("#togGstinBills").checked : true,
+          warnOutOfStock: $("#togWarnOos") ? $("#togWarnOos").checked : true,
         });
         showToast("Saved!");
       };
-      ["#togCredit", "#togLastPrice", "#togComm", "#togStmt", "#togPayRec", "#togEstHide", "#togGalla"].forEach((sel) => {
+      ["#togCredit", "#togLastPrice", "#togComm", "#togStmt", "#togPayRec", "#togEstHide", "#togGalla", "#togMrpItems", "#togMrpBills", "#togDiscBills", "#togHsnBills", "#togWarField", "#togRoundOff", "#togQrPrint", "#togCustSign", "#togGstinBills", "#togWarnOos"].forEach((sel) => {
         const el = $(sel);
         if (el) el.addEventListener("change", autoSaveFeats);
       });
@@ -3377,7 +3405,12 @@ let itemPageLimit = 40;
     // Live Firestore onSnapshot handles real-time sync automatically; manual Refresh button handles on-demand Sheets pull.
 
     DB.onNeedsGsPin(() => { if (unlockedSession) maybePromptGsPin(); });
-    DB.onAuthChange(() => { if (!unlockedSession) showGate(); });
+    DB.onAuthChange(() => {
+      const overlay = $("#gateOverlay");
+      if (!unlockedSession || (overlay && !overlay.classList.contains("hidden"))) {
+        showGate();
+      }
+    });
     DB.subscribe(() => {
       if (!unlockedSession) return updateHeaderStatus();
       const ae = document.activeElement;

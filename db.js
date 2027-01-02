@@ -302,6 +302,7 @@
       purchaseNote: "Verified against supplier invoice & stock received.",
       businessEmail: "popyelectricals@gmail.com",
       businessWebsite: "",
+      businessState: "32-Kerala",
       gstin: "",
       termsText: "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.",
       // v6 Feature Toggles (all switchable anytime in Settings!)

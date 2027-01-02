@@ -110,6 +110,12 @@
       rec.sku = "";
     }
 
+    // Properly migrate legacy `sku` -> `hsn` when `hsn` is empty (after stripping INR price strings)
+    const rawHsn = String(rec.hsn || "").trim();
+    const cleanSku = String(rec.sku || "").trim();
+    rec.hsn = rawHsn || cleanSku || "";
+    rec.sku = cleanSku;
+
     rec.price = price;
     rec.mrp = mrp;
     if (!rec.unit) rec.unit = "pcs";
@@ -2046,7 +2052,7 @@
   }
 
   function exportItemsCsv() {
-    return rowsToCsv(["sku", "name", "category", "unit", "mrp", "price", "stock", "lowStock", "gstRate", "warranty", "photoUrl"], state.items);
+    return rowsToCsv(["hsn", "sku", "name", "category", "unit", "mrp", "price", "stock", "lowStock", "gstRate", "warranty", "photoUrl"], state.items);
   }
 
   function exportExpensesCsv() {

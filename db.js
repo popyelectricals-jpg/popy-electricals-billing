@@ -1472,10 +1472,16 @@
         if (!data || !data.ok) {
           syncStatus.sheetsConnected = false;
           syncStatus.sheetsError = (data && data.error) || "Sheets sync failed";
+          const isLockBusy = Boolean(data && data.busy) || /lock timeout|sheet is busy/i.test(syncStatus.sheetsError);
           if ((data && data.locked) || /invalid\s+team_pin|team_pin\s+is\s+not\s+configured/i.test(syncStatus.sheetsError)) {
             sheetsPinRejected = true;
           }
-          return { ok: false, error: syncStatus.sheetsError, locked: Boolean(data && data.locked) };
+          if (isLockBusy && !opts._retriedLock) {
+            setTimeout(() => {
+              syncWithSheets({ ...opts, _retriedLock: true, silentIfNoPin: true });
+            }, 3500);
+          }
+          return { ok: false, error: syncStatus.sheetsError, busy: isLockBusy, locked: Boolean(data && data.locked) };
         }
         sheetsPinRejected = false;
 

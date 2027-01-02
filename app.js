@@ -234,17 +234,25 @@ let itemPageLimit = 40;
           <div style="margin-bottom:6px"><b>Google Sheets:</b> ${st.sheetsConnected ? "Synced" : `<span style="${pinIssue ? "color:var(--accent);font-weight:700" : ""}">${esc(st.sheetsError || "Not synced yet")}</span>`}</div>
           ${pinIssue ? `<div class="muted" style="margin-bottom:6px">Auto-sync paused to avoid locking the sheet. Check <b>TEAM_PIN</b> in Apps Script → Project Settings → Script Properties and enter the exact same value using <b>Set TEAM_PIN</b>.</div>` : ""}
           <div class="muted">Last sync: ${st.lastSyncAt ? esc(new Date(st.lastSyncAt).toLocaleString("en-IN")) : "Never"}</div>
+          <div class="muted" style="font-size:11.5px;margin-top:3px">⚡ Smart Delta Sync active · Offline cache: LocalStorage + IndexedDB</div>
         </div>
-        <div class="row-2">
-          <button id="shRetryBtn" class="btn ${pinIssue ? "btn-secondary" : "btn-primary"}" type="button">Sync Now</button>
+        <div class="row-2" style="margin-bottom:8px">
+          <button id="shRetryBtn" class="btn ${pinIssue ? "btn-secondary" : "btn-primary"}" type="button">Sync Now (Fast)</button>
           <button id="shPinBtn" class="btn ${pinIssue ? "btn-primary" : "btn-secondary"}" type="button">Set TEAM_PIN</button>
         </div>
+        <button id="shFullSyncBtn" class="btn btn-secondary btn-sm" style="width:100%" type="button">Full Sync (Download All Data)</button>
       `
     );
     $("#shRetryBtn").addEventListener("click", async () => {
       closeModal();
-      const res = await DB.syncWithSheets({ force: true });
-      showToast(res && res.ok ? "Synced!" : (res && res.error) || "Offline / needs login");
+      const res = await DB.refreshAll();
+      showToast(res && res.ok ? (res.throttled ? "Already up to date!" : "Synced!") : (res && res.error) || "Offline / needs login");
+    });
+    $("#shFullSyncBtn").addEventListener("click", async () => {
+      closeModal();
+      showToast("Running full sync…");
+      const res = await DB.refreshAll({ force: true });
+      showToast(res && res.ok ? "Full sync complete!" : (res && res.error) || "Offline / needs login");
     });
     $("#shPinBtn").addEventListener("click", () => {
       closeModal();

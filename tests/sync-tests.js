@@ -593,11 +593,12 @@ test("49. app.js onAuthChange always calls showGate() while #gateOverlay is visi
   assert.ok(src.includes('if (!unlockedSession || (overlay && !overlay.classList.contains("hidden")))'));
 });
 
-test("50. app.js renames SKU -> HSN everywhere and copies it.sku -> line.hsn", () => {
+test("50. app.js migrates HSN to item.hsn everywhere with sku backward compatibility", () => {
   const fs = require("fs");
   const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
-  assert.ok(src.includes("<label>HSN Code</label>"));
-  assert.ok(src.includes("hsn: it.sku || \"\""));
+  assert.ok(src.includes('<input id="itHsn"'));
+  assert.ok(src.includes('hsn: it.hsn || it.sku || ""'));
+  assert.ok(src.includes('hsn: created.hsn || created.sku || ""'));
   assert.ok(src.includes("showHsn = Boolean(s.showHsnOnBills !== false && !hidePrices && (showGst || isPurchase))"));
 });
 
@@ -670,6 +671,28 @@ test("55. v31 adds IndexedDB offline cache, Smart Delta Sync cursors, Code.gs sy
   assert.ok(gsSrc.includes('action === "syncDelta"'));
   assert.ok(gsSrc.includes("deltaSupported: true"));
   assert.ok(appSrc.includes('id="shFullSyncBtn"'));
+});
+
+test("56. item.hsn preserves through normalize, merge, CSV, Code.gs, and Estimates kill GST", () => {
+  const fs = require("fs");
+  const norm = db.normalizeItemRecord({ id: "item-t1", name: "ROYAL KING TESTER", hsn: "82054000", sku: "", price: 35, updatedAt: "2027-01-02T10:00:00.000Z" });
+  assert.strictEqual(norm.hsn, "82054000");
+  assert.strictEqual(norm.sku, "");
+  const legacy = db.normalizeItemRecord({ id: "item-t2", name: "WIRE", sku: "8544", price: 1200, updatedAt: "2027-01-02T10:00:00.000Z" });
+  assert.strictEqual(legacy.hsn, "8544");
+  const inrSku = db.normalizeItemRecord({ id: "item-t3", name: "MIXI", sku: "INR 6600.00", price: 0 });
+  assert.strictEqual(inrSku.price, 6600);
+  assert.strictEqual(inrSku.sku, "");
+  assert.strictEqual(inrSku.hsn, "");
+  const merged = db.mergeRecords([norm], [{ id: "item-t1", name: "ROYAL KING TESTER", hsn: "82054000", sku: "", price: 30, updatedAt: "2027-01-01T00:00:00.000Z" }], {}, {});
+  assert.strictEqual(merged.records[0].hsn, "82054000");
+  const app = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  const gs = fs.readFileSync(require("path").join(__dirname, "../apps-script/Code.gs"), "utf8");
+  assert.ok(app.includes("if (!isEstimate && !hidePrices && doc.taxEnabled)"));
+  assert.ok(app.includes("const showGst = Boolean(!isEstimate && doc.taxEnabled && !hidePrices);"));
+  assert.ok(app.includes("l.costPrice ?? l.price ?? 0"));
+  assert.ok(app.includes("l.sellingPrice ?? l.sellPrice ?? 0"));
+  assert.ok(gs.includes('"sku", "hsn", "category"'));
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

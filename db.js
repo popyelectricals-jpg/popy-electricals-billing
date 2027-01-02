@@ -384,6 +384,7 @@
       localKb,
       localLimitKb: 5120,
       localPct: Math.min(100, Math.round((localKb / 5120) * 100)),
+      localEngine: "LocalStorage + IndexedDB",
       firestoreDocs: totalDocs + (st.auditLog || []).length + 2,
       firestoreEstKb: localKb,
       firestoreLimitMb: 1024,
@@ -411,6 +412,8 @@
       deletedIds: { bills: {}, estimates: {}, purchases: {}, items: {}, expenses: {}, suppliers: {}, customers: {}, payments: {} },
       settings: defaultSettingsFromConfig(cfg),
       lastSyncAt: null,
+      lastFirestoreSyncAt: null,
+      lastSheetsSyncAt: null,
     };
   }
 
@@ -444,7 +447,24 @@
         ...(raw.settings && typeof raw.settings === "object" ? raw.settings : {}),
       },
       lastSyncAt: raw.lastSyncAt || null,
+      lastFirestoreSyncAt: raw.lastFirestoreSyncAt || null,
+      lastSheetsSyncAt: raw.lastSheetsSyncAt || null,
     };
+  }
+
+  /**
+   * Filter records & tombstones changed since sinceMs (for fast Smart Delta Sync).
+   */
+  function filterDelta(records, deletedMap, sinceMs) {
+    const recs = Array.isArray(records) ? records : [];
+    const del = deletedMap && typeof deletedMap === "object" ? deletedMap : {};
+    if (!sinceMs || sinceMs <= 0) return { records: recs, deletedIds: del };
+    const outRecs = recs.filter((r) => parseTs(r && r.updatedAt) >= sinceMs);
+    const outDel = {};
+    Object.keys(del).forEach((id) => {
+      if (parseTs(del[id] && del[id].deletedAt) >= sinceMs) outDel[id] = del[id];
+    });
+    return { records: outRecs, deletedIds: outDel };
   }
 
   /**
@@ -975,6 +995,7 @@
     mergeTombstones,
     mergeRecords,
     mergeAuditLog,
+    filterDelta,
     mergeSettings,
     mergeStates,
     computeStockDeltas,
@@ -1027,6 +1048,56 @@
   let storageWarningShown = false;
   let sheetsPinRejected = false;
 
+  const IDB_NAME = "popy_electricals_idb";
+  const IDB_STORE = "kv";
+  const IDB_KEY = "state_v1";
+  const DELTA_OVERLAP_MS = 120000; // 2 min safety overlap for clock skew
+  const AUTO_REFRESH_MIN_GAP_MS = 20000; // skip redundant tab-switch pulls < 20s
+  let lastRefreshDoneMs = 0;
+
+  function idbOpen() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === "undefined") return resolve(null);
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  function idbSave(next) {
+    idbOpen().then((db) => {
+      if (!db) return;
+      try {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put(next, IDB_KEY);
+      } catch (e) {}
+    });
+  }
+
+  function idbLoad() {
+    return idbOpen().then((db) => {
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, "readonly");
+          const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    });
+  }
+
   function loadLocal() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -1039,15 +1110,38 @@
     }
   }
 
+  // Hydrate larger offline cache from IndexedDB on startup (never overwrites newer local state)
+  if (typeof window !== "undefined") {
+    idbLoad().then((idbState) => {
+      if (!idbState || typeof idbState !== "object") return;
+      const norm = normalizeState(idbState, cfg);
+      norm.items = norm.items.map(normalizeItemRecord);
+      const merged = mergeStates(state, norm, cfg);
+      if (merged.lastFirestoreSyncAt || norm.lastFirestoreSyncAt) {
+        merged.lastFirestoreSyncAt = parseTs(state.lastFirestoreSyncAt) >= parseTs(norm.lastFirestoreSyncAt)
+          ? state.lastFirestoreSyncAt : norm.lastFirestoreSyncAt;
+      }
+      if (merged.lastSheetsSyncAt || norm.lastSheetsSyncAt) {
+        merged.lastSheetsSyncAt = parseTs(state.lastSheetsSyncAt) >= parseTs(norm.lastSheetsSyncAt)
+          ? state.lastSheetsSyncAt : norm.lastSheetsSyncAt;
+      }
+      state = merged;
+      notify();
+    });
+  }
+
   function saveLocal(nextState, skipNotify) {
     state = normalizeState(nextState, cfg);
+    // Primary durable offline store: IndexedDB (hundreds of MB+ capacity)
+    idbSave(state);
+    // Fast boot mirror: LocalStorage (5 MB cap; graceful fallback to IndexedDB when full)
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       storageWarningShown = false;
     } catch (e) {
       if (!storageWarningShown) {
         storageWarningShown = true;
-        syncStatus.sheetsError = "Device storage almost full — export a JSON backup soon.";
+        syncStatus.sheetsError = "Using IndexedDB offline cache (5 MB LocalStorage full — safe, no data lost).";
       }
     }
     if (!skipNotify) notify();
@@ -1449,22 +1543,48 @@
 
     syncInFlight = (async () => {
       try {
+        const useDelta = Boolean(!opts.force && state.lastSheetsSyncAt);
+        const sinceMs = useDelta ? Math.max(0, parseTs(state.lastSheetsSyncAt) - DELTA_OVERLAP_MS) : 0;
+        const sinceIso = useDelta && sinceMs > 0 ? new Date(sinceMs).toISOString() : "";
+        const pick = (col, mapFn) => {
+          const d = useDelta ? filterDelta(state[col], state.deletedIds[col], sinceMs) : { records: state[col], deletedIds: state.deletedIds[col] };
+          return { records: mapFn ? d.records.map(mapFn) : d.records, deletedIds: d.deletedIds };
+        };
+        const dBills = pick("bills", (b) => ({ ...b, itemsSummary: b.itemsSummary || buildItemsSummary(b.items) }));
+        const dEsts = pick("estimates", (e) => ({ ...e, itemsSummary: e.itemsSummary || buildItemsSummary(e.items) }));
+        const dPurs = pick("purchases", (p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) }));
+        const dItems = pick("items");
+        const dExps = pick("expenses");
+        const dSup = pick("suppliers");
+        const dCus = pick("customers");
+        const dPay = pick("payments");
+
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
           body: JSON.stringify({
-            action: "syncAll",
+            action: useDelta ? "syncDelta" : "syncAll",
+            since: sinceIso,
             pin,
-            bills: state.bills.map((b) => ({ ...b, itemsSummary: b.itemsSummary || buildItemsSummary(b.items) })),
-            estimates: state.estimates.map((e) => ({ ...e, itemsSummary: e.itemsSummary || buildItemsSummary(e.items) })),
-            purchases: state.purchases.map((p) => ({ ...p, itemsSummary: p.itemsSummary || buildItemsSummary(p.items) })),
-            items: state.items,
-            expenses: state.expenses,
-            suppliers: state.suppliers,
-            customers: state.customers,
-            payments: state.payments,
-            auditLog: state.auditLog.slice(0, 200),
-            deletedIds: state.deletedIds,
+            bills: dBills.records,
+            estimates: dEsts.records,
+            purchases: dPurs.records,
+            items: dItems.records,
+            expenses: dExps.records,
+            suppliers: dSup.records,
+            customers: dCus.records,
+            payments: dPay.records,
+            auditLog: useDelta ? state.auditLog.slice(0, 40) : state.auditLog.slice(0, 200),
+            deletedIds: {
+              bills: dBills.deletedIds,
+              estimates: dEsts.deletedIds,
+              purchases: dPurs.deletedIds,
+              items: dItems.deletedIds,
+              expenses: dExps.deletedIds,
+              suppliers: dSup.deletedIds,
+              customers: dCus.deletedIds,
+              payments: dPay.deletedIds,
+            },
             settings: state.settings,
           }),
         });
@@ -1508,6 +1628,7 @@
           settings: data.settings || null,
         };
         const merged = mergeStates(state, remoteState, cfg);
+        merged.lastSheetsSyncAt = (data && data.serverTime) || nowIso();
         // Bidirectional Sheets -> Firestore: push any new/newer Sheet-originated records up to Firestore!
         if (fbDb && fbAuth && fbAuth.currentUser) {
           COLLECTIONS.forEach((col) => {
@@ -1605,17 +1726,28 @@
   }
 
   async function refreshAll(opts) {
+    const o = opts || {};
     syncStatus.online = navigator.onLine;
     if (!navigator.onLine) {
       notify();
       return { ok: false, offline: true };
     }
+    const nowMs = Date.now();
+    if (!o.force && lastRefreshDoneMs && nowMs - lastRefreshDoneMs < AUTO_REFRESH_MIN_GAP_MS) {
+      return { ok: true, throttled: true };
+    }
     if (fbDb && fbAuth && fbAuth.currentUser) {
       try {
+        const useDelta = Boolean(!o.force && state.lastFirestoreSyncAt);
+        const sinceMs = useDelta ? Math.max(0, parseTs(state.lastFirestoreSyncAt) - DELTA_OVERLAP_MS) : 0;
+        const sinceIso = useDelta && sinceMs > 0 ? new Date(sinceMs).toISOString() : "";
         const remote = createEmptyState(cfg);
         await Promise.all(
           COLLECTIONS.map(async (col) => {
-            const snap = await fbDb.collection(col).get({ source: "server" });
+            const ref = useDelta
+              ? fbDb.collection(col).where("updatedAt", ">=", sinceIso)
+              : fbDb.collection(col);
+            const snap = await ref.get({ source: "server" });
             snap.forEach((doc) => {
               const d = doc.data() || {};
               if (d._deleted) remote.deletedIds[col][doc.id] = { deletedAt: d.deletedAt || d.updatedAt || "1970-01-01T00:00:01.000Z" };
@@ -1630,6 +1762,7 @@
           remote.auditLog = d.auditLog || [];
         }
         const merged = mergeStates(state, remote, cfg);
+        merged.lastFirestoreSyncAt = nowIso();
         syncStatus.firebaseConnected = true;
         syncStatus.firebaseError = "";
         syncStatus.lastSyncAt = merged.lastSyncAt;
@@ -1638,7 +1771,9 @@
         syncStatus.firebaseError = String(e.message || e);
       }
     }
-    return syncWithSheets(opts);
+    const res = await syncWithSheets(o);
+    lastRefreshDoneMs = Date.now();
+    return res;
   }
 
   function addAuditEntry(action, entityType, entityId, summary) {

@@ -598,7 +598,7 @@ test("50. app.js renames SKU -> HSN everywhere and copies it.sku -> line.hsn", (
   const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
   assert.ok(src.includes("<label>HSN Code</label>"));
   assert.ok(src.includes("hsn: it.sku || \"\""));
-  assert.ok(src.includes('doc.taxEnabled && s.showHsnOnBills !== false'));
+  assert.ok(src.includes("showHsn = Boolean(s.showHsnOnBills !== false && !hidePrices && (showGst || isPurchase))"));
 });
 
 test("51. app.js adds auto-saving display toggles incl. showMrpOnItems (default OFF), Round Off & Customer Sign", () => {
@@ -614,6 +614,30 @@ test("51. app.js adds auto-saving display toggles incl. showMrpOnItems (default 
   assert.ok(src.includes("showCustomerSign:"));
   assert.ok(src.includes("showGstinOnBills:"));
   assert.ok(src.includes("warnOutOfStock:"));
+});
+
+test("52. app.js adds Purchase Bill View modal & quick Camera/Gallery multi-photo auto-save upload", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes("function openPurchaseViewModal(pur)"));
+  assert.ok(src.includes("function quickUploadPurchasePhotos(pur, onDone)"));
+  assert.ok(src.includes("data-view-pur="));
+  assert.ok(src.includes("data-photo-pur="));
+  assert.ok(src.includes('id="quickPurCam"'));
+  assert.ok(src.includes('id="quickPurGal"'));
+});
+
+test("53. v29 classic A4 GST Tax Invoice has no War. column, inline warranty & disables accidental text selection", () => {
+  const fs = require("fs");
+  const app = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  const css = fs.readFileSync(require("path").join(__dirname, "../styles.css"), "utf8");
+  assert.ok(app.includes("ORIGINAL FOR RECIPIENT"));
+  assert.ok(app.includes("gsti-tax-table"));
+  assert.ok(app.includes("gsti-war-inline"));
+  assert.ok(!app.includes(">War.</th>"));
+  assert.ok(app.includes("Authorized Signatory"));
+  assert.ok(css.includes("user-select: none;"));
+  assert.ok(css.includes("#printArea,"));
 });
 
 console.log(`\nALL ${passed} TESTS PASSED.`);

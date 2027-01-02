@@ -69,7 +69,7 @@ const TAB_DEFS = {
   },
   Items: {
     headers: [
-      "id", "name", "sku", "category", "unit", "subUnit", "packSize", "subPrice", "mrp", "purchasePrice", "price",
+      "id", "name", "sku", "hsn", "category", "unit", "subUnit", "packSize", "subPrice", "mrp", "purchasePrice", "price",
       "stock", "lowStock", "gstRate", "taxMode", "warranty", "photoUrl", "photoUrlsJson", "updatedAt", "deleted",
     ],
   },

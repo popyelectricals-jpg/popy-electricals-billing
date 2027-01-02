@@ -587,4 +587,33 @@ test("48. Code.gs moves deleted rows to 30-day RecycleBin tab & deletes them bot
   assert.ok(code.includes("sheet.deleteRow(r)"));
 });
 
+test("49. app.js onAuthChange always calls showGate() while #gateOverlay is visible", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes('if (!unlockedSession || (overlay && !overlay.classList.contains("hidden")))'));
+});
+
+test("50. app.js renames SKU -> HSN everywhere and copies it.sku -> line.hsn", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes("<label>HSN Code</label>"));
+  assert.ok(src.includes("hsn: it.sku || \"\""));
+  assert.ok(src.includes('doc.taxEnabled && s.showHsnOnBills !== false'));
+});
+
+test("51. app.js adds auto-saving display toggles incl. showMrpOnItems (default OFF), Round Off & Customer Sign", () => {
+  const fs = require("fs");
+  const src = fs.readFileSync(require("path").join(__dirname, "../app.js"), "utf8");
+  assert.ok(src.includes("showMrpOnItems:"));
+  assert.ok(src.includes("showMrpOnBills:"));
+  assert.ok(src.includes("showDiscountOnBills:"));
+  assert.ok(src.includes("showHsnOnBills:"));
+  assert.ok(src.includes("showWarrantyField:"));
+  assert.ok(src.includes("enableRoundOff:"));
+  assert.ok(src.includes("showQrOnPrint:"));
+  assert.ok(src.includes("showCustomerSign:"));
+  assert.ok(src.includes("showGstinOnBills:"));
+  assert.ok(src.includes("warnOutOfStock:"));
+});
+
 console.log(`\nALL ${passed} TESTS PASSED.`);

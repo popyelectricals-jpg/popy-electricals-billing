@@ -1096,7 +1096,7 @@ let itemPageLimit = 40;
       state.items.filter((i) => {
         if (itemCategory !== "All" && (i.category || "General") !== itemCategory) return false;
         if (!q) return true;
-        return String(i.name || "").toLowerCase().includes(q) || String(i.sku || "").toLowerCase().includes(q) || String(i.category || "").toLowerCase().includes(q);
+        return String(i.name || "").toLowerCase().includes(q) || String(i.hsn || "").toLowerCase().includes(q) || String(i.sku || "").toLowerCase().includes(q) || String(i.category || "").toLowerCase().includes(q);
       }),
       q,
       (i) => i.name
@@ -1124,7 +1124,7 @@ let itemPageLimit = 40;
               ${it.photoUrl ? `<img src="${esc(it.photoUrl)}" class="rec-thumb" data-zoom="${esc(it.photoUrl)}" data-ztitle="${esc(it.name)}" alt="Item" />` : ""}
               <div style="min-width:0">
                 <div class="rec-title">${esc(it.name)}</div>
-                <div class="rec-meta">${it.sku ? "HSN: " + esc(it.sku) + " · " : ""}${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
+                <div class="rec-meta">${(it.hsn || it.sku) ? "HSN: " + esc(it.hsn || it.sku) + " · " : ""}${esc(it.category || "General")} · ${esc(it.unit || "pcs")}</div>
                 <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px">
                   <span class="badge ${isLow ? "low" : "paid"}">Stock: ${it.stock}${it.subUnit && Number(it.packSize || 0) > 0 ? ` (${Math.round(Number(it.stock || 0) * Number(it.packSize) * 100) / 100} ${esc(it.subUnit)})` : ""}</span>
                   <span class="badge info">Sold: ${soldQty}</span>
@@ -1382,9 +1382,9 @@ let itemPageLimit = 40;
             <tbody>
               ${items.length ? items.map((l, i) => {
                 const qty = Number(l.qty || 0);
-                const cost = Number(l.costPrice !== undefined ? l.costPrice : l.price || 0);
+                const cost = Number(l.costPrice ?? l.price ?? 0);
                 const mrp = Number(l.mrp || 0);
-                const sell = Number(l.sellingPrice !== undefined ? l.sellingPrice : 0);
+                const sell = Number(l.sellingPrice ?? l.sellPrice ?? 0);
                 return `<tr>
                   <td>${i + 1}</td>
                   <td><b>${esc(l.name || "")}</b></td>
@@ -1933,6 +1933,7 @@ let itemPageLimit = 40;
           pushFilledLine({
             itemId: it.id,
             name: it.name,
+            hsn: it.hsn || it.sku || "",
             qty: 1,
             unit: it.unit || "pcs",
             mrp: Number(it.mrp || 0),
@@ -1952,7 +1953,7 @@ let itemPageLimit = 40;
           if (isBill && s.warnOutOfStock !== false && Number(it.stock || 0) <= 0) {
             showToast(`⚠ Low/Zero stock: ${it.name} (Stock: ${it.stock})`);
           }
-          pushFilledLine({ itemId: it.id, name: it.name, hsn: it.sku || "", qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
+          pushFilledLine({ itemId: it.id, name: it.name, hsn: it.hsn || it.sku || "", qty: 1, unit: it.unit || "pcs", mrp: Number(it.mrp || 0), price: rate, warranty: it.warranty || "" });
         }
         renderBody();
       };
@@ -1964,8 +1965,8 @@ let itemPageLimit = 40;
             if (created) {
               pushFilledLine(
                 isPur
-                  ? { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.purchasePrice || 0), sellPrice: Number(created.price || 0) || "", warranty: created.warranty || "" }
-                  : { itemId: created.id, name: created.name, qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.price || 0), warranty: created.warranty || "" }
+                  ? { itemId: created.id, name: created.name, hsn: created.hsn || created.sku || "", qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.purchasePrice || 0), sellPrice: Number(created.price || 0) || "", warranty: created.warranty || "" }
+                  : { itemId: created.id, name: created.name, hsn: created.hsn || created.sku || "", qty: 1, unit: created.unit || "pcs", mrp: Number(created.mrp || 0), price: Number(created.price || 0), warranty: created.warranty || "" }
               );
             }
             renderBody();
@@ -2053,7 +2054,7 @@ let itemPageLimit = 40;
         const rawQ = String(q || "").trim();
         const s = rawQ.toLowerCase();
         const matches = DB.sortSearchAlpha(
-          DB.getState().items.filter((i) => !s || String(i.name || "").toLowerCase().includes(s) || String(i.sku || "").toLowerCase().includes(s)),
+          DB.getState().items.filter((i) => !s || String(i.name || "").toLowerCase().includes(s) || String(i.hsn || "").toLowerCase().includes(s) || String(i.sku || "").toLowerCase().includes(s)),
           s,
           (i) => i.name
         );
@@ -2076,6 +2077,7 @@ let itemPageLimit = 40;
             const newItem = {
               id: genId("item"),
               name: rawQ,
+              hsn: "",
               sku: "",
               category: "General",
               unit: "pcs",
@@ -2302,7 +2304,7 @@ let itemPageLimit = 40;
           </div>
           <div class="field"><label>Item Name</label><input id="itName" class="input" value="${esc(it.name)}" /></div>
           <div class="row-2">
-            <div class="field"><label>HSN Code</label><input id="itSku" class="input" placeholder="e.g. 8544, 8536, 9405" value="${esc(it.sku)}" /></div>
+            <div class="field"><label>HSN Code</label><input id="itHsn" class="input" placeholder="e.g. 8544, 8536, 9405" value="${esc(it.hsn || it.sku || "")}" /></div>
             <div class="field"><label>Category</label><input id="itCat" class="input" value="${esc(it.category)}" /></div>
           </div>
           <div class="row-3">
@@ -2339,7 +2341,7 @@ let itemPageLimit = 40;
         it.photoUrls = DB.normalizePhotos(it);
         for (const file of files) {
           showToast(`Uploading ${file.name}…`);
-          const res = await DB.uploadPhoto(file, "Items", `${it.sku || it.id}-${Date.now()}.jpg`);
+          const res = await DB.uploadPhoto(file, "Items", `${it.hsn || it.sku || it.id}-${Date.now()}.jpg`);
           if (res.ok) {
             it.photoUrls.push(res.photoUrl);
             it.photoUrl = it.photoUrls[0];
@@ -2369,7 +2371,8 @@ let itemPageLimit = 40;
         const savedRec = {
           ...it,
           name,
-          sku: $("#itSku").value.trim(),
+          hsn: $("#itHsn").value.trim(),
+          sku: it.sku || "",
           category: $("#itCat").value.trim() || "General",
           unit: $("#itUnit").value.trim() || "pcs",
           mrp: posNum($("#itMrp").value),
@@ -2644,7 +2647,7 @@ let itemPageLimit = 40;
         ctx.textAlign = "right"; ctx.fillText("-" + fmtMoney(doc.discountAmount), width - 20, y);
         y += 18;
       }
-      if (!hidePrices && doc.taxEnabled) {
+      if (!isEstimate && !hidePrices && doc.taxEnabled) {
         const modeLbl = doc.taxMode === "inclusive" ? " (Incl. GST)" : " (Excl. GST)";
         ctx.font = "600 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
         ctx.fillStyle = "#475569";
@@ -2775,7 +2778,7 @@ let itemPageLimit = 40;
           : `• ${l.name} x${l.qty} @${fmtMoney(l.price)}${l.warranty ? ` [${l.warranty}]` : ""}`
       ).join("\n");
       const docRegards = doc.note || (isEstimate ? s.estimateRegards : s.billRegards) || s.defaultNote || "";
-      const taxLbl = doc.taxEnabled ? `\nGST (${doc.gstRate}% ${doc.taxMode === "inclusive" ? "Incl. GST" : "Excl. GST"}): ${fmtMoney(Number(doc.cgst || 0) + Number(doc.sgst || 0))}` : "";
+      const taxLbl = !isEstimate && doc.taxEnabled ? `\nGST (${doc.gstRate}% ${doc.taxMode === "inclusive" ? "Incl. GST" : "Excl. GST"}): ${fmtMoney(Number(doc.cgst || 0) + Number(doc.sgst || 0))}` : "";
       return `*${isEstimate ? "ESTIMATE" : "INVOICE"} — ${s.businessName}*\n#${docNo} · ${doc.date}\nCustomer: ${doc.customerName || "Walk-in"}\n${lines}${taxLbl}\n*Total: ${fmtMoney(doc.total)}*${!isEstimate ? `\nPaid: ${fmtMoney(doc.paidAmount)}\nBalance: *${fmtMoney(doc.balanceDue)}*` : ""}\n${docRegards}\nPh: ${phonesLine}`;
     };
     const waPhone = normalizePhoneForWa(doc.customerPhone);
@@ -2821,7 +2824,7 @@ let itemPageLimit = 40;
     const s = DB.getState().settings || {};
     const docNo = isPurchase ? doc.purchaseNo : isEstimate ? doc.estimateNo : doc.billNo;
     const hidePrices = Boolean(isEstimate && doc.hidePrices);
-    const showGst = Boolean(doc.taxEnabled && !hidePrices);
+    const showGst = Boolean(!isEstimate && doc.taxEnabled && !hidePrices);
     const showHsn = Boolean(s.showHsnOnBills !== false && !hidePrices && (showGst || isPurchase));
     const showMrpCol = Boolean(!isPurchase && !showGst && !hidePrices && s.showMrpOnBills !== false);
     const isInclusive = doc.taxMode === "inclusive";

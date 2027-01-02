@@ -607,7 +607,15 @@ function doPost(e) {
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const lock = LockService.getScriptLock();
-    lock.waitLock(12000);
+    try {
+      lock.waitLock(30000);
+    } catch (lockErr) {
+      return jsonResponse({
+        ok: false,
+        busy: true,
+        error: "Sheet is busy syncing another device — please retry in a few seconds.",
+      });
+    }
 
     try {
       const deleted = payload.deletedIds || {};

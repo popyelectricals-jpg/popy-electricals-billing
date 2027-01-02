@@ -1260,6 +1260,7 @@ let itemPageLimit = 40;
         <div class="muted">${esc(p.itemsSummary || DB.buildItemsSummary(p.items))}</div>
         <div class="rec-actions">
           <button class="btn btn-primary btn-sm" data-view-pur="${esc(p.id)}" type="button">View</button>
+          ${Number(p.balanceDue || 0) > 0 && p.status !== "Cancelled" ? `<button class="btn btn-primary btn-sm" style="background:#16a34a;border-color:#16a34a" data-mark-paid-pur="${esc(p.id)}" type="button">✅ Paid</button>` : ""}
           <button class="btn btn-secondary btn-sm" data-photo-pur="${esc(p.id)}" type="button">📷 Photo</button>
           <button class="btn btn-secondary btn-sm" data-edit-pur="${esc(p.id)}" type="button">Edit</button>
           ${p.status !== "Cancelled" ? `<button class="btn btn-secondary btn-sm" data-cancel-pur="${esc(p.id)}" type="button">Cancel</button>` : ""}
@@ -1267,6 +1268,95 @@ let itemPageLimit = 40;
         </div>
       </div>`;
     }).join("");
+  }
+
+  function openMarkPurchasePaidModal(pur, onDone) {
+    if (!pur) return;
+    const due = Math.max(0, Number(pur.balanceDue || 0));
+    if (due <= 0) return showToast("This purchase bill is already fully paid!");
+    let method = "Cash";
+
+    const renderPayModal = () => {
+      openModal(
+        `Mark Paid — ${pur.purchaseNo}`,
+        `<div class="pur-view-card" style="margin-bottom:12px">
+           <div style="font-weight:800;font-size:14px">${esc(pur.supplierName || "Supplier")}</div>
+           <div class="muted">Bill Total: ${fmtMoney(pur.total)} · Already Paid: ${fmtMoney(pur.paidAmount || 0)}</div>
+           <div style="font-weight:800;color:var(--danger,#dc2626);margin-top:4px">Balance Payable: ${fmtMoney(due)}</div>
+         </div>
+         <div class="field">
+           <label>Payment Amount (₹)</label>
+           <input id="mpPurAmt" class="input" type="number" step="any" min="0.01" max="${due}" value="${due.toFixed(2)}" />
+         </div>
+         <div class="field">
+           <label>Payment Mode</label>
+           <div class="chips" style="margin:4px 0 0;padding:0;gap:8px">
+             <button class="chip ${method === "Cash" ? "active" : ""}" data-mp-mode="Cash" type="button" style="flex:1;min-height:42px;font-size:13.5px;font-weight:700">💵 Cash</button>
+             <button class="chip ${method === "UPI" ? "active" : ""}" data-mp-mode="UPI" type="button" style="flex:1;min-height:42px;font-size:13.5px;font-weight:700">📱 UPI</button>
+             <button class="chip ${method === "Bank/Cheque" ? "active" : ""}" data-mp-mode="Bank/Cheque" type="button" style="flex:1;min-height:42px;font-size:13.5px;font-weight:700">🏦 Bank</button>
+           </div>
+         </div>
+         <div class="field">
+           <label>Note / UTR Ref (optional)</label>
+           <input id="mpPurNote" class="input" placeholder="e.g. GPay ref / cheque no." value="" />
+         </div>
+         <div style="display:flex;gap:8px;margin-top:12px">
+           <button id="mpPurCancelBtn" class="btn btn-secondary" style="flex:1" type="button">Cancel</button>
+           <button id="mpPurSaveBtn" class="btn btn-primary" style="flex:2;background:#16a34a;border-color:#16a34a" type="button">Confirm Paid (${esc(method)})</button>
+         </div>`
+      );
+      document.querySelectorAll("[data-mp-mode]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          method = btn.dataset.mpMode;
+          document.querySelectorAll("[data-mp-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mpMode === method));
+          const saveBtn = $("#mpPurSaveBtn");
+          if (saveBtn) saveBtn.textContent = `Confirm Paid (${method})`;
+        })
+      );
+      if ($("#mpPurCancelBtn")) $("#mpPurCancelBtn").addEventListener("click", () => (typeof onDone === "function" ? onDone(pur) : closeModal()));
+      if ($("#mpPurSaveBtn")) {
+        $("#mpPurSaveBtn").addEventListener("click", () => {
+          const amt = Math.round(Number($("#mpPurAmt").value || 0) * 100) / 100;
+          if (!Number.isFinite(amt) || amt <= 0) return showToast("Enter a valid payment amount.");
+          const latest = (DB.getState().purchases || []).find((x) => x.id === pur.id) || pur;
+          const total = Number(latest.total || 0);
+          const oldCash = Number(latest.cashPaid || 0);
+          const oldUpi = Number(latest.upiPaid || 0);
+          const oldPaid = Number(latest.paidAmount || oldCash + oldUpi || 0);
+          const payAmt = Math.min(amt, Math.max(0, total - oldPaid));
+          const newCash = Math.round((oldCash + (method === "Cash" ? payAmt : 0)) * 100) / 100;
+          const newUpi = Math.round((oldUpi + (method === "UPI" ? payAmt : 0)) * 100) / 100;
+          const newPaid = Math.round(Math.min(total, oldPaid + payAmt) * 100) / 100;
+          const newBal = Math.round(Math.max(0, total - newPaid) * 100) / 100;
+          const newMethod =
+            newCash > 0 && newUpi > 0
+              ? "Split"
+              : method === "Bank/Cheque" && newCash === 0 && newUpi === 0
+              ? "Bank/Cheque"
+              : newUpi > 0
+              ? "UPI"
+              : newCash > 0
+              ? "Cash"
+              : method;
+          const refNote = ($("#mpPurNote") && $("#mpPurNote").value.trim()) || "";
+          const stampLine = `Paid ${fmtMoney(payAmt)} via ${method}${refNote ? ` (${refNote})` : ""} on ${todayStr()}`;
+          const updated = {
+            ...latest,
+            cashPaid: newCash,
+            upiPaid: newUpi,
+            paidAmount: newPaid,
+            balanceDue: newBal,
+            paymentMethod: newMethod,
+            note: latest.note ? `${latest.note}\n${stampLine}` : stampLine,
+          };
+          DB.upsertRecord("purchases", updated, `Marked ${latest.purchaseNo} paid ${fmtMoney(payAmt)} (${method})`);
+          showToast(newBal <= 0 ? `${latest.purchaseNo} marked Paid (${method})!` : `Recorded ${fmtMoney(payAmt)} (${method}) · Due ${fmtMoney(newBal)}`);
+          if (typeof onDone === "function") onDone(updated);
+          else closeModal();
+        });
+      }
+    };
+    renderPayModal();
   }
 
   function quickUploadPurchasePhotos(pur, onDone) {
@@ -1411,6 +1501,7 @@ let itemPageLimit = 40;
         ${current.note ? `<div class="pur-view-card" style="font-size:12.5px;white-space:pre-wrap"><b>Notes:</b> ${esc(current.note)}</div>` : ""}
 
         <div class="pur-view-actions">
+          ${balance > 0 && current.status !== "Cancelled" ? `<button id="pvMarkPaidBtn" class="btn btn-primary btn-sm" style="background:#16a34a;border-color:#16a34a" type="button">✅ Mark Paid</button>` : ""}
           <button id="pvPrintBtn" class="btn btn-secondary btn-sm" type="button">A4 Print</button>
           <button id="pvPhotoBtn2" class="btn btn-secondary btn-sm" type="button">📷 Upload Photo</button>
           <button id="pvEditBtn" class="btn btn-primary btn-sm" type="button">Edit</button>
@@ -1435,6 +1526,7 @@ let itemPageLimit = 40;
       const triggerUpload = () => quickUploadPurchasePhotos(current, (updated) => drawPurView(updated));
       if ($("#pvUploadBtn")) $("#pvUploadBtn").addEventListener("click", triggerUpload);
       if ($("#pvPhotoBtn2")) $("#pvPhotoBtn2").addEventListener("click", triggerUpload);
+      if ($("#pvMarkPaidBtn")) $("#pvMarkPaidBtn").addEventListener("click", () => openMarkPurchasePaidModal(current, (updated) => drawPurView(updated)));
       if ($("#pvPrintBtn")) $("#pvPrintBtn").addEventListener("click", () => printA4(current, false, true));
       if ($("#pvEditBtn")) $("#pvEditBtn").addEventListener("click", () => openDocEditor("purchase", current));
       if ($("#pvCloseBtn")) $("#pvCloseBtn").addEventListener("click", () => closeModal());
@@ -3557,6 +3649,7 @@ let itemPageLimit = 40;
     }));
 
     document.querySelectorAll("[data-view-pur]").forEach((b) => b.addEventListener("click", () => openPurchaseViewModal(state.purchases.find((x) => x.id === b.dataset.viewPur))));
+    document.querySelectorAll("[data-mark-paid-pur]").forEach((b) => b.addEventListener("click", () => openMarkPurchasePaidModal(state.purchases.find((x) => x.id === b.dataset.markPaidPur))));
     document.querySelectorAll("[data-photo-pur]").forEach((b) => b.addEventListener("click", () => quickUploadPurchasePhotos(state.purchases.find((x) => x.id === b.dataset.photoPur))));
     document.querySelectorAll("[data-edit-pur]").forEach((b) => b.addEventListener("click", () => openDocEditor("purchase", state.purchases.find((x) => x.id === b.dataset.editPur))));
     document.querySelectorAll("[data-cancel-pur]").forEach((b) => b.addEventListener("click", () => {

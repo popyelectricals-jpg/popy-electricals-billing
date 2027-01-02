@@ -1231,14 +1231,16 @@ let itemPageLimit = 40;
     const q = purSearch.trim().toLowerCase();
     const list = state.purchases.filter((p) => !q || String(p.purchaseNo || "").toLowerCase().includes(q) || String(p.supplierName || "").toLowerCase().includes(q) || String(p.supplierBillNo || "").toLowerCase().includes(q));
     if (!list.length) return `<div class="empty-state">No purchase bills yet. Adding a purchase auto-increases stock!</div>`;
-    return list.map((p) => `
+    return list.map((p) => {
+      const photos = DB.normalizePhotos(p);
+      return `
       <div class="rec-card ${p.status === "Cancelled" ? "cancelled" : ""}">
         <div class="rec-top">
           <div class="rec-left">
-            ${p.photoUrl ? `<img src="${esc(p.photoUrl)}" class="rec-thumb" data-zoom="${esc(p.photoUrl)}" data-ztitle="${esc(p.purchaseNo)}" alt="Purchase" />` : ""}
+            ${photos[0] ? `<img src="${esc(photos[0])}" class="rec-thumb" data-zoom="${esc(photos[0])}" data-ztitle="${esc(p.purchaseNo)}" alt="Purchase" />` : ""}
             <div>
               <div class="rec-title">${esc(p.purchaseNo)} · ${esc(p.supplierName || "Supplier")}</div>
-              <div class="rec-meta">${esc(p.date || "")} ${p.supplierBillNo ? "· Inv #" + esc(p.supplierBillNo) : ""}</div>
+              <div class="rec-meta">${esc(p.date || "")} ${p.supplierBillNo ? "· Inv #" + esc(p.supplierBillNo) : ""}${photos.length > 1 ? ` · 📷 ${photos.length} photos` : ""}</div>
               <div>${statusBadge(p)}<span class="badge info">${esc(p.paymentMethod || "Unpaid")}</span></div>
             </div>
           </div>
@@ -1249,11 +1251,187 @@ let itemPageLimit = 40;
         </div>
         <div class="muted">${esc(p.itemsSummary || DB.buildItemsSummary(p.items))}</div>
         <div class="rec-actions">
+          <button class="btn btn-primary btn-sm" data-view-pur="${esc(p.id)}" type="button">View</button>
+          <button class="btn btn-secondary btn-sm" data-photo-pur="${esc(p.id)}" type="button">📷 Photo</button>
           <button class="btn btn-secondary btn-sm" data-edit-pur="${esc(p.id)}" type="button">Edit</button>
           ${p.status !== "Cancelled" ? `<button class="btn btn-secondary btn-sm" data-cancel-pur="${esc(p.id)}" type="button">Cancel</button>` : ""}
           <button class="btn btn-danger btn-sm" data-delete-pur="${esc(p.id)}" type="button">Delete</button>
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
+  }
+
+  function quickUploadPurchasePhotos(pur, onDone) {
+    if (!pur) return;
+    openModal(
+      `Upload Bill Photo — ${pur.purchaseNo}`,
+      `<div style="font-size:13px;color:var(--muted);margin-bottom:12px">Add one or more photos of the supplier bill for <b>${esc(pur.supplierName || "Supplier")}</b>. Photos upload to Google Drive and save automatically.</div>
+       <div style="display:flex;flex-direction:column;gap:10px">
+         <label class="btn btn-primary" style="width:100%;justify-content:center;cursor:pointer">
+           📷 Take Photo (Camera)
+           <input id="quickPurCam" type="file" accept="image/*" capture="environment" style="display:none" />
+         </label>
+         <label class="btn btn-secondary" style="width:100%;justify-content:center;cursor:pointer">
+           🖼 Upload from Gallery (Multiple)
+           <input id="quickPurGal" type="file" accept="image/*" multiple style="display:none" />
+         </label>
+       </div>
+       <div id="quickPurStatus" class="muted" style="margin-top:10px;text-align:center"></div>`
+    );
+    const runUpload = async (fileList) => {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      const latest = (DB.getState().purchases || []).find((x) => x.id === pur.id) || pur;
+      const photos = [...DB.normalizePhotos(latest)];
+      const statusEl = $("#quickPurStatus");
+      let uploaded = 0;
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (statusEl) statusEl.textContent = `Uploading ${i + 1} of ${files.length}…`;
+        const res = await DB.uploadPhoto(file, "Purchase Bills", `${latest.purchaseNo}-${Date.now()}-${i}.jpg`);
+        if (res.ok && res.photoUrl) {
+          photos.push(res.photoUrl);
+          uploaded++;
+        } else {
+          showToast(res.error || `Failed to upload ${file.name}`);
+        }
+      }
+      if (uploaded > 0) {
+        const updated = { ...latest, photoUrls: photos, photoUrl: photos[0] || "" };
+        DB.upsertRecord("purchases", updated, `Added ${uploaded} photo(s) to ${latest.purchaseNo}`);
+        showToast(`Saved ${uploaded} bill photo${uploaded > 1 ? "s" : ""}!`);
+        if (typeof onDone === "function") onDone(updated);
+        else closeModal();
+      } else if (statusEl) {
+        statusEl.textContent = "No photos were uploaded.";
+      }
+    };
+    const camEl = $("#quickPurCam");
+    const galEl = $("#quickPurGal");
+    if (camEl) camEl.addEventListener("change", (e) => runUpload(e.target.files));
+    if (galEl) galEl.addEventListener("change", (e) => runUpload(e.target.files));
+  }
+
+  function openPurchaseViewModal(pur) {
+    if (!pur) return;
+    const drawPurView = (current) => {
+      const photos = DB.normalizePhotos(current);
+      const items = current.items || [];
+      const paidCash = Number(current.cashPaid || 0);
+      const paidUpi = Number(current.upiPaid || 0);
+      const paidTotal = Number(current.paidAmount || paidCash + paidUpi || 0);
+      const balance = Number(current.balanceDue || 0);
+
+      const photosHtml = photos.length
+        ? `<div class="photo-strip" style="margin-top:6px">
+             ${photos.map((u, idx) => `
+               <div class="photo-chip" style="width:74px;height:74px">
+                 <img src="${esc(u)}" data-pv-zoom="${esc(u)}" alt="Bill proof ${idx + 1}" />
+                 <button type="button" class="photo-rm" data-pv-rm-photo="${idx}" title="Remove photo">×</button>
+               </div>`).join("")}
+           </div>`
+        : `<div class="muted" style="font-size:12px;margin-top:4px">No bill proof photo uploaded yet.</div>`;
+
+      const body = `
+        <div class="pur-view-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px">
+            <div>
+              <div style="font-size:15px;font-weight:800">${esc(current.purchaseNo)}</div>
+              <div class="muted">${esc(current.date || "")} ${current.supplierBillNo ? "· Supplier Inv #" + esc(current.supplierBillNo) : ""}</div>
+            </div>
+            <div>${statusBadge(current)}<span class="badge info">${esc(current.paymentMethod || "Unpaid")}</span></div>
+          </div>
+          <div class="pur-view-grid">
+            <div><b>Supplier:</b> ${esc(current.supplierName || "Supplier")}</div>
+            ${current.supplierPhone ? `<div><b>Phone:</b> ${esc(current.supplierPhone)}</div>` : ""}
+            ${current.supplierAddress ? `<div><b>Address:</b> ${esc(current.supplierAddress)}</div>` : ""}
+            ${current.supplierGstin ? `<div><b>GSTIN:</b> ${esc(current.supplierGstin)}</div>` : ""}
+          </div>
+        </div>
+
+        <div class="pur-view-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div style="font-weight:700;font-size:13px">Bill Proof Photos (${photos.length})</div>
+            <button id="pvUploadBtn" class="btn btn-secondary btn-sm" type="button">📷 Upload Photo</button>
+          </div>
+          ${photosHtml}
+        </div>
+
+        <div class="pur-view-table-wrap">
+          <table class="pur-view-table">
+            <thead>
+              <tr>
+                <th style="width:28px">#</th>
+                <th>Item</th>
+                <th>HSN</th>
+                <th class="num">Qty</th>
+                <th class="num">Cost</th>
+                <th class="num">MRP</th>
+                <th class="num">Sell Price</th>
+                <th class="num">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${items.length ? items.map((l, i) => {
+                const qty = Number(l.qty || 0);
+                const cost = Number(l.costPrice !== undefined ? l.costPrice : l.price || 0);
+                const mrp = Number(l.mrp || 0);
+                const sell = Number(l.sellingPrice !== undefined ? l.sellingPrice : 0);
+                return `<tr>
+                  <td>${i + 1}</td>
+                  <td><b>${esc(l.name || "")}</b></td>
+                  <td>${esc(l.hsn || l.sku || "—")}</td>
+                  <td class="num">${qty} ${esc(l.unit || "pcs")}</td>
+                  <td class="num">${fmtMoney(cost)}</td>
+                  <td class="num">${mrp > 0 ? fmtMoney(mrp) : "—"}</td>
+                  <td class="num">${sell > 0 ? fmtMoney(sell) : "—"}</td>
+                  <td class="num"><b>${fmtMoney(qty * cost)}</b></td>
+                </tr>`;
+              }).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--muted)">No items recorded.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pur-view-totals">
+          <div class="pur-view-trow"><span>Subtotal</span><span>${fmtMoney(current.subtotal !== undefined ? current.subtotal : current.total)}</span></div>
+          ${current.taxEnabled ? `<div class="pur-view-trow"><span>GST (${Number(current.gstRate || 0)}%)</span><span>${fmtMoney(Number(current.cgst || 0) + Number(current.sgst || 0))}</span></div>` : ""}
+          <div class="pur-view-trow grand"><span>Grand Total</span><span>${fmtMoney(current.total)}</span></div>
+          <div class="pur-view-trow"><span>Paid ${paidCash > 0 && paidUpi > 0 ? `(Cash ${fmtMoney(paidCash)} + UPI ${fmtMoney(paidUpi)})` : `(${esc(current.paymentMethod || "Unpaid")})`}</span><span>${fmtMoney(paidTotal)}</span></div>
+          <div class="pur-view-trow" style="font-weight:800;color:${balance > 0 ? "var(--danger, #dc2626)" : "#15803d"}"><span>Balance Payable</span><span>${fmtMoney(balance)}</span></div>
+        </div>
+
+        ${current.note ? `<div class="pur-view-card" style="font-size:12.5px;white-space:pre-wrap"><b>Notes:</b> ${esc(current.note)}</div>` : ""}
+
+        <div class="pur-view-actions">
+          <button id="pvPrintBtn" class="btn btn-secondary btn-sm" type="button">A4 Print</button>
+          <button id="pvPhotoBtn2" class="btn btn-secondary btn-sm" type="button">📷 Upload Photo</button>
+          <button id="pvEditBtn" class="btn btn-primary btn-sm" type="button">Edit</button>
+          <button id="pvCloseBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
+        </div>
+      `;
+
+      openModal(`Purchase Bill — ${current.purchaseNo}`, body);
+      document.querySelectorAll("[data-pv-zoom]").forEach((img) =>
+        img.addEventListener("click", () => openPhotoZoom(img.dataset.pvZoom, current.purchaseNo))
+      );
+      document.querySelectorAll("[data-pv-rm-photo]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          if (!confirm("Remove this bill photo?")) return;
+          const next = [...DB.normalizePhotos(current)];
+          next.splice(Number(btn.dataset.pvRmPhoto), 1);
+          const updated = { ...current, photoUrls: next, photoUrl: next[0] || "" };
+          DB.upsertRecord("purchases", updated, `Removed photo from ${current.purchaseNo}`);
+          drawPurView(updated);
+        })
+      );
+      const triggerUpload = () => quickUploadPurchasePhotos(current, (updated) => drawPurView(updated));
+      if ($("#pvUploadBtn")) $("#pvUploadBtn").addEventListener("click", triggerUpload);
+      if ($("#pvPhotoBtn2")) $("#pvPhotoBtn2").addEventListener("click", triggerUpload);
+      if ($("#pvPrintBtn")) $("#pvPrintBtn").addEventListener("click", () => printA4(current, false, true));
+      if ($("#pvEditBtn")) $("#pvEditBtn").addEventListener("click", () => openDocEditor("purchase", current));
+      if ($("#pvCloseBtn")) $("#pvCloseBtn").addEventListener("click", () => closeModal());
+    };
+    drawPurView(pur);
   }
 
   function renderReportsTab(state) {
@@ -2630,91 +2808,263 @@ let itemPageLimit = 40;
     if ($("#waChooseBtn")) $("#waChooseBtn").addEventListener("click", () => go(false));
   }
 
-  function printA4(doc, isEstimate) {
+  function printA4(doc, isEstimate, isPurchase) {
+    if (!doc) return;
     const s = DB.getState().settings || {};
-    const docNo = isEstimate ? doc.estimateNo : doc.billNo;
+    const docNo = isPurchase ? doc.purchaseNo : isEstimate ? doc.estimateNo : doc.billNo;
     const hidePrices = Boolean(isEstimate && doc.hidePrices);
+    const showGst = Boolean(doc.taxEnabled && !hidePrices);
+    const showHsn = Boolean(s.showHsnOnBills !== false && !hidePrices && (showGst || isPurchase));
+    const showMrpCol = Boolean(!isPurchase && !showGst && !hidePrices && s.showMrpOnBills !== false);
+    const isInclusive = doc.taxMode === "inclusive";
     const items = doc.items || [];
-    const savings = hidePrices ? 0 : items.reduce((sum, l) => {
+    const gstRateGlobal = Number(doc.gstRate || 0);
+    const discountAmt = Number(doc.discountAmount || 0);
+    const rawSubtotal = items.reduce((sum, l) => {
+      const rate = Number(isPurchase && l.costPrice !== undefined ? l.costPrice : l.price || 0);
+      return sum + Number(l.qty || 0) * rate;
+    }, 0) || Number(doc.subtotal || 0);
+    const discFactor = rawSubtotal > 0 && discountAmt > 0 ? Math.max(0, 1 - discountAmt / rawSubtotal) : 1;
+
+    const fmtNum2 = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmtQty = (q) => Number(Number(q || 0).toFixed(3));
+
+    const savings = hidePrices || isPurchase ? 0 : items.reduce((sum, l) => {
       const diff = Number(l.mrp || 0) - Number(l.price || 0);
       return sum + (diff > 0 ? diff * Number(l.qty || 0) : 0);
     }, 0);
-    const docType = isEstimate ? "ESTIMATE" : doc.taxEnabled ? "TAX INVOICE" : "CASH BILL";
-    const payStatus = isEstimate ? "QUOTE" : Number(doc.balanceDue || 0) <= 0 ? "PAID" : Number(doc.paidAmount || 0) > 0 ? "PARTIAL" : "UNPAID";
+
+    const origTag = isPurchase ? "PURCHASE RECORD" : isEstimate ? "ESTIMATE / QUOTATION" : "ORIGINAL FOR RECIPIENT";
+    const docTitle = isPurchase
+      ? "Purchase Bill"
+      : isEstimate
+      ? "Estimate"
+      : showGst
+      ? "Tax Invoice"
+      : "Bill of Supply";
+    const partyLabel = isPurchase ? "Supplier" : "Bill To";
+    const partyName = isPurchase ? doc.supplierName || "Supplier" : doc.customerName || "Walk-in Customer";
+    const partyPhone = isPurchase ? doc.supplierPhone : doc.customerPhone;
+    const partyAddr = isPurchase ? doc.supplierAddress : doc.customerAddress;
+    const partyGstin = isPurchase ? doc.supplierGstin : doc.customerGstin;
+    const detailsLabel = isPurchase ? "Purchase Details" : isEstimate ? "Estimate Details" : "Invoice Details";
+    const noLabel = isPurchase ? "Purchase No." : isEstimate ? "Estimate No." : "Invoice No.";
+    const payStatus = isEstimate
+      ? "QUOTE"
+      : Number(doc.balanceDue || 0) <= 0
+      ? "PAID"
+      : Number(doc.paidAmount || 0) > 0
+      ? "PARTIAL"
+      : "UNPAID";
+
+    let totalQty = 0;
+    let totalGstSum = 0;
+    let totalLineAmtSum = 0;
+    const slabMap = {};
+
+    const rowsHtml = items.map((l, i) => {
+      const qty = Number(l.qty || 0);
+      const unitRate = Number(isPurchase && l.costPrice !== undefined ? l.costPrice : l.price || 0);
+      const lineRate = Number(l.gstRate !== undefined && l.gstRate !== null && l.gstRate !== "" ? l.gstRate : gstRateGlobal);
+      const effUnit = unitRate * discFactor;
+      let taxableUnit = effUnit;
+      let lineTaxable = effUnit * qty;
+      let lineGst = 0;
+      let lineTotal = lineTaxable;
+
+      if (showGst && lineRate > 0) {
+        if (isInclusive) {
+          taxableUnit = effUnit / (1 + lineRate / 100);
+          lineTaxable = taxableUnit * qty;
+          lineGst = effUnit * qty - lineTaxable;
+          lineTotal = effUnit * qty;
+        } else {
+          taxableUnit = effUnit;
+          lineTaxable = taxableUnit * qty;
+          lineGst = lineTaxable * (lineRate / 100);
+          lineTotal = lineTaxable + lineGst;
+        }
+        const key = String(lineRate);
+        if (!slabMap[key]) slabMap[key] = { rate: lineRate, taxable: 0, tax: 0 };
+        slabMap[key].taxable += lineTaxable;
+        slabMap[key].tax += lineGst;
+      }
+
+      totalQty += qty;
+      totalGstSum += lineGst;
+      totalLineAmtSum += lineTotal;
+
+      const warInline = !hidePrices && s.showWarrantyField !== false && l.warranty
+        ? `<span class="gsti-war-inline">Warranty: ${esc(l.warranty)}</span>`
+        : "";
+
+      if (hidePrices) {
+        return `<tr>
+          <td class="ctr">${i + 1}</td>
+          <td><b>${esc(l.name)}</b>${warInline}</td>
+          <td class="num"><b>${fmtQty(qty)}</b></td>
+          <td class="ctr">${esc(l.unit || "—")}</td>
+        </tr>`;
+      }
+
+      return `<tr>
+        <td class="ctr">${i + 1}</td>
+        <td><b>${esc(l.name)}</b>${warInline}</td>
+        ${showHsn ? `<td class="ctr">${esc(l.hsn || l.sku || "—")}</td>` : ""}
+        <td class="num">${fmtQty(qty)}</td>
+        <td class="ctr">${esc(l.unit || "—")}</td>
+        ${showMrpCol ? `<td class="num">${Number(l.mrp || 0) > 0 ? fmtNum2(l.mrp) : "—"}</td>` : ""}
+        <td class="num">${fmtNum2(showGst ? taxableUnit : unitRate)}</td>
+        ${showGst ? `<td class="num">${fmtNum2(lineGst)} <span style="color:#4b5563;font-size:9px">(${lineRate}%)</span></td>` : ""}
+        <td class="num"><b>${fmtNum2(lineTotal)}</b></td>
+      </tr>`;
+    }).join("");
+
+    const docTotalRaw = Number(doc.total !== undefined ? doc.total : totalLineAmtSum);
+    const roundedTotal = s.enableRoundOff ? Math.round(docTotalRaw) : docTotalRaw;
+    const roundOffDiff = roundedTotal - docTotalRaw;
+
+    const slabKeys = Object.keys(slabMap).sort((a, b) => Number(a) - Number(b));
+    const taxSummaryRows = showGst
+      ? (slabKeys.length
+          ? slabKeys.map((k) => {
+              const sl = slabMap[k];
+              const halfRate = sl.rate / 2;
+              const halfTax = sl.tax / 2;
+              return `<tr><td>SGST</td><td class="num">${fmtNum2(sl.taxable)}</td><td class="num">${halfRate}%</td><td class="num">${fmtNum2(halfTax)}</td></tr>
+                      <tr><td>CGST</td><td class="num">${fmtNum2(sl.taxable)}</td><td class="num">${halfRate}%</td><td class="num">${fmtNum2(halfTax)}</td></tr>`;
+            }).join("")
+          : `<tr><td>SGST</td><td class="num">${fmtNum2(doc.taxable)}</td><td class="num">${gstRateGlobal / 2}%</td><td class="num">${fmtNum2(doc.sgst)}</td></tr>
+             <tr><td>CGST</td><td class="num">${fmtNum2(doc.taxable)}</td><td class="num">${gstRateGlobal / 2}%</td><td class="num">${fmtNum2(doc.cgst)}</td></tr>`)
+      : "";
+
+    const showUpiQr = Boolean(s.upiId && !isEstimate && !isPurchase && s.showQrOnPrint !== false);
+    const qrAmt = Number(doc.balanceDue > 0 ? doc.balanceDue : roundedTotal || 0).toFixed(2);
 
     $("#printArea").innerHTML = `
-      <div class="inv-shell">
-        <div class="inv-banner">
-          <div class="inv-banner-left">
-            <img src="logo.png" class="inv-logo" alt="Logo"/>
-            <div>
-              <h2 class="inv-brand">${esc(s.businessName || "POPY ELECTRICALS")}</h2>
-              <div class="inv-addr">${esc(s.address || "")}</div>
-              <div class="inv-addr">Ph: ${esc((s.phones || []).join(" / "))}${s.gstin ? " · GSTIN: " + esc(s.gstin) : ""}</div>
-            </div>
+      <div class="gsti-page">
+        <div class="gsti-orig">${origTag}</div>
+        <div class="gsti-header">
+          <div>
+            <h1 class="gsti-biz-name">${esc(s.businessName || "POPY ELECTRICALS")}</h1>
+            ${s.address ? `<div class="gsti-biz-line">${esc(s.address)}</div>` : ""}
+            <div class="gsti-biz-line">Phone no.: ${esc((s.phones || []).join(", "))}</div>
+            ${s.businessEmail ? `<div class="gsti-biz-line">Email: ${esc(s.businessEmail)}</div>` : ""}
+            ${s.gstin ? `<div class="gsti-biz-line">GSTIN: ${esc(s.gstin)}</div>` : ""}
+            ${s.businessState ? `<div class="gsti-biz-line">State: ${esc(s.businessState)}</div>` : ""}
           </div>
-          <div class="inv-badge">${doc.status === "Cancelled" ? "CANCELLED" : docType}</div>
-        </div>
-        ${doc.status === "Cancelled" ? `<div style="text-align:center;color:#dc2626;font-weight:900;font-size:15px;letter-spacing:2px;margin:4px 0 8px;border:1px dashed #dc2626;padding:4px">CANCELLED DOCUMENT</div>` : ""}
-
-        <div class="inv-meta-grid">
-          <div class="inv-meta-box">
-            <div class="inv-meta-title">Bill To</div>
-            <div style="font-size:14px;font-weight:800">${esc(doc.customerName || "Walk-in Customer")}</div>
-            ${doc.customerPhone ? `<div>Phone: ${esc(doc.customerPhone)}</div>` : ""}
-            ${doc.customerAddress ? `<div>${esc(doc.customerAddress)}</div>` : ""}
-            ${doc.customerGstin && s.showGstinOnBills !== false ? `<div>GSTIN: ${esc(doc.customerGstin)}</div>` : ""}
-          </div>
-          <div class="inv-meta-box">
-            <div class="inv-meta-title">${isEstimate ? "Estimate Details" : "Invoice Details"}</div>
-            <div><b>${isEstimate ? "Est. No" : "Invoice No"}:</b> ${esc(docNo)}</div>
-            <div><b>Date:</b> ${esc(doc.date || "")}</div>
-            ${!isEstimate ? `<div><b>Status:</b> ${payStatus} · <b>Mode:</b> ${esc(doc.paymentMethod || "Unpaid")}</div>` : ""}
-          </div>
+          <div class="gsti-logo-box"><img src="logo.png" alt="Logo" /></div>
         </div>
 
-        <table class="inv-table">
+        <div class="gsti-title">${docTitle}</div>
+        ${doc.status === "Cancelled" ? `<div class="gsti-cancelled-banner">CANCELLED DOCUMENT</div>` : ""}
+
+        <div class="gsti-meta">
+          <div class="gsti-meta-left">
+            <div class="gsti-meta-label">${partyLabel}</div>
+            <div class="gsti-party-name">${esc(partyName)}</div>
+            ${partyAddr ? `<div>${esc(partyAddr)}</div>` : ""}
+            ${partyPhone ? `<div>Contact No.: ${esc(partyPhone)}</div>` : ""}
+            ${partyGstin && s.showGstinOnBills !== false ? `<div>GSTIN: ${esc(partyGstin)}</div>` : ""}
+            ${isPurchase && doc.supplierBillNo ? `<div>Supplier Inv No.: <b>${esc(doc.supplierBillNo)}</b></div>` : ""}
+          </div>
+          <div class="gsti-meta-right">
+            <div class="gsti-meta-label">${detailsLabel}</div>
+            <div>${noLabel}: <b>${esc(docNo)}</b></div>
+            <div>Date: <b>${esc(doc.date || "")}</b></div>
+            ${!isEstimate ? `<div>Status: <b>${payStatus}</b> · Mode: <b>${esc(doc.paymentMethod || "Unpaid")}</b></div>` : ""}
+          </div>
+        </div>
+
+        <table class="gsti-table">
           <thead>
             ${hidePrices
-              ? `<tr><th style="width:40px">#</th><th>Item Description</th><th style="width:120px;text-align:right">Qty</th></tr>`
-              : `<tr><th style="width:36px">#</th><th>Item Description</th>${doc.taxEnabled && s.showHsnOnBills !== false ? `<th style="width:68px">HSN</th>` : ""}<th style="width:64px">Qty</th>${s.showMrpOnBills !== false ? `<th style="width:72px">MRP</th>` : ""}<th style="width:72px">Rate</th>${s.showWarrantyField !== false ? `<th style="width:58px">War.</th>` : ""}<th style="width:88px;text-align:right">Amount</th></tr>`}
+              ? `<tr><th class="ctr" style="width:32px">#</th><th>Item name</th><th class="num" style="width:74px">Quantity</th><th class="ctr" style="width:54px">Unit</th></tr>`
+              : `<tr>
+                  <th class="ctr" style="width:28px">#</th>
+                  <th>Item name</th>
+                  ${showHsn ? `<th class="ctr" style="width:72px">HSN/ SAC</th>` : ""}
+                  <th class="num" style="width:54px">Quantity</th>
+                  <th class="ctr" style="width:42px">Unit</th>
+                  ${showMrpCol ? `<th class="num" style="width:68px">MRP</th>` : ""}
+                  <th class="num" style="width:74px">Price/ Unit</th>
+                  ${showGst ? `<th class="num" style="width:92px">GST</th>` : ""}
+                  <th class="num" style="width:84px">Amount</th>
+                </tr>`}
           </thead>
           <tbody>
-            ${items.map((l, i) => hidePrices
-              ? `<tr><td>${i + 1}</td><td>${esc(l.name)}</td><td style="text-align:right"><b>${l.qty} ${esc(l.unit || "pcs")}</b></td></tr>`
-              : `<tr><td>${i + 1}</td><td><b>${esc(l.name)}</b></td>${doc.taxEnabled && s.showHsnOnBills !== false ? `<td>${esc(l.hsn || l.sku || "—")}</td>` : ""}<td>${l.qty} ${esc(l.unit || "pcs")}</td>${s.showMrpOnBills !== false ? `<td>${Number(l.mrp || 0) > 0 ? fmtMoney(l.mrp) : "—"}</td>` : ""}<td>${fmtMoney(l.price)}</td>${s.showWarrantyField !== false ? `<td>${esc(l.warranty || "—")}</td>` : ""}<td style="text-align:right"><b>${fmtMoney(l.qty * l.price)}</b></td></tr>`
-            ).join("")}
+            ${rowsHtml}
+            ${!hidePrices ? `
+              <tr class="gsti-total-row">
+                <td></td>
+                <td>Total</td>
+                ${showHsn ? `<td></td>` : ""}
+                <td class="num">${fmtQty(totalQty)}</td>
+                <td></td>
+                ${showMrpCol ? `<td></td>` : ""}
+                <td></td>
+                ${showGst ? `<td class="num">${fmtNum2(totalGstSum)}</td>` : ""}
+                <td class="num">${fmtNum2(totalLineAmtSum)}</td>
+              </tr>` : `
+              <tr class="gsti-total-row">
+                <td></td>
+                <td>Total Qty</td>
+                <td class="num">${fmtQty(totalQty)}</td>
+                <td></td>
+              </tr>`}
           </tbody>
         </table>
 
-        <div class="inv-bottom">
-          <div class="inv-words">
-            <div class="inv-meta-title">Amount in Words</div>
-            <div style="font-weight:700;color:#0f172a;margin-bottom:6px">${esc(DB.numberToIndianWords(s.enableRoundOff ? Math.round(Number(doc.total || 0)) : doc.total))}</div>
-            ${savings > 0 && s.showMrpOnBills !== false ? `<div class="inv-save">You Saved ${fmtMoney(savings)} on MRP!</div>` : ""}
-            ${s.upiId && !isEstimate && s.showQrOnPrint !== false ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=4&data=${encodeURIComponent(`upi://pay?pa=${s.upiId}&pn=${s.upiName || s.businessName || "POPY ELECTRICALS"}&am=${Number(doc.balanceDue > 0 ? doc.balanceDue : doc.total || 0).toFixed(2)}&cu=INR&tn=${docNo}`)}" alt="UPI QR" style="width:72px;height:72px;border:1px solid #cbd5e1;border-radius:6px" onerror="this.style.display='none'"/><div><b>Scan to Pay via UPI</b><br/>${esc(s.upiId)}</div></div>` : ""}
-            ${doc.note ? `<div style="margin-top:8px;white-space:pre-wrap"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
+        <div class="gsti-summary-grid">
+          <div class="gsti-tax-wrap">
+            ${showGst ? `
+              <table class="gsti-tax-table">
+                <thead>
+                  <tr>
+                    <th>Tax type</th>
+                    <th class="num">Taxable amount</th>
+                    <th class="num">Rate</th>
+                    <th class="num">Tax amount</th>
+                  </tr>
+                </thead>
+                <tbody>${taxSummaryRows}</tbody>
+              </table>` : ""}
           </div>
-          <div class="inv-totals">
-            ${!hidePrices ? `<div class="inv-trow"><span>Subtotal</span><span>${fmtMoney(doc.subtotal)}</span></div>` : ""}
-            ${!hidePrices && doc.discountAmount && s.showDiscountOnBills !== false ? `<div class="inv-trow"><span>Discount</span><span>-${fmtMoney(doc.discountAmount)}</span></div>` : ""}
-            ${!hidePrices && doc.taxEnabled && doc.taxMode === "inclusive" ? `<div class="inv-trow"><span>Taxable Value</span><span>${fmtMoney(doc.taxable)}</span></div>` : ""}
-            ${!hidePrices && doc.taxEnabled ? `<div class="inv-trow"><span>CGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.cgst)}</span></div><div class="inv-trow"><span>SGST (${doc.gstRate / 2}% ${doc.taxMode === "inclusive" ? "Incl." : "Excl."})</span><span>${fmtMoney(doc.sgst)}</span></div>` : ""}
-            ${s.enableRoundOff && Math.abs(Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) >= 0.01 ? `<div class="inv-trow"><span>Round Off</span><span>${(Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) >= 0 ? "+" : ""}${fmtMoney(Math.round((Math.round(Number(doc.total || 0)) - Number(doc.total || 0)) * 100) / 100)}</span></div>` : ""}
-            <div class="inv-trow grand"><span>Grand Total</span><span>${fmtMoney(s.enableRoundOff ? Math.round(Number(doc.total || 0)) : doc.total)}</span></div>
-            ${!isEstimate ? `<div class="inv-trow"><span>Paid (${esc(doc.paymentMethod || "Unpaid")})</span><span>${fmtMoney(doc.paidAmount)}</span></div><div class="inv-trow" style="font-weight:800;color:${Number(doc.balanceDue || 0) > 0 ? "#c2410c" : "#15803d"}"><span>Balance Due</span><span>${fmtMoney(doc.balanceDue)}</span></div>` : ""}
+          <div class="gsti-totals-box">
+            ${!hidePrices ? `<div class="gsti-trow"><span>Sub Total</span><span>${fmtNum2(showGst ? docTotalRaw : doc.subtotal || rawSubtotal)}</span></div>` : ""}
+            ${!hidePrices && discountAmt > 0 && s.showDiscountOnBills !== false ? `<div class="gsti-trow"><span>Discount</span><span>- ${fmtNum2(discountAmt)}</span></div>` : ""}
+            ${s.enableRoundOff && Math.abs(roundOffDiff) >= 0.005 ? `<div class="gsti-trow"><span>Round off</span><span>${roundOffDiff >= 0 ? "+" : "-"} ${fmtNum2(Math.abs(roundOffDiff))}</span></div>` : ""}
+            <div class="gsti-trow grand"><span>Total</span><span>${fmtNum2(roundedTotal)}</span></div>
+            ${!isEstimate ? `<div class="gsti-trow"><span>Paid (${esc(doc.paymentMethod || "Unpaid")})</span><span>${fmtNum2(doc.paidAmount)}</span></div>
+            <div class="gsti-trow ${Number(doc.balanceDue || 0) > 0 ? "due" : "paid-ok"}"><span>Balance Due</span><span>${fmtNum2(doc.balanceDue)}</span></div>` : ""}
           </div>
         </div>
 
-        <div class="inv-foot">
-          <div style="max-width:52%">
-            <b>Terms & Conditions:</b><br/>
-            ${esc(s.termsText || "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.")}
+        <div class="gsti-words">
+          <b>Invoice Amount in Words:</b> ${esc(DB.numberToIndianWords(roundedTotal))}
+          ${savings > 0 && s.showMrpOnBills !== false ? `<div><span class="gsti-save">You Saved ${fmtNum2(savings)} on MRP!</span></div>` : ""}
+        </div>
+
+        ${doc.note ? `<div class="gsti-terms"><b>Note / Regards:</b> ${esc(doc.note)}</div>` : ""}
+        <div class="gsti-terms"><b>Terms and Conditions:</b> ${esc(s.termsText || "Goods once sold will be exchanged within 7 days with original bill. Warranty as per manufacturer terms.")}</div>
+
+        <div class="gsti-footer">
+          <div>
+            ${showUpiQr ? `
+              <div class="gsti-upi-box">
+                <img src="https://api.qrserver.com/v1/create-qr-code/?size=130x130&margin=4&data=${encodeURIComponent(`upi://pay?pa=${s.upiId}&pn=${s.upiName || s.businessName || "POPY ELECTRICALS"}&am=${qrAmt}&cu=INR&tn=${docNo}`)}" alt="UPI QR" onerror="this.style.display='none'" />
+                <div>
+                  <div style="font-weight:800;color:#111827;margin-bottom:2px">Scan to Pay via UPI</div>
+                  <div><b>UPI ID:</b> ${esc(s.upiId)}</div>
+                  ${s.upiName ? `<div><b>Payee:</b> ${esc(s.upiName)}</div>` : ""}
+                </div>
+              </div>` : ""}
           </div>
-          ${s.showCustomerSign ? `<div class="inv-sign"><div style="visibility:hidden">Sign</div><div class="inv-sign-line">Customer Signature</div></div>` : ""}
-          <div class="inv-sign">
-            <div>For <b>${esc(s.businessName || "POPY ELECTRICALS")}</b></div>
-            <div class="inv-sign-line">Authorized Signatory</div>
+          ${s.showCustomerSign && !isPurchase ? `<div class="gsti-sign-box"><div style="visibility:hidden">For</div><div class="gsti-sign-space"></div><div class="gsti-sign-line">Customer Signature</div></div>` : ""}
+          <div class="gsti-sign-box">
+            <div>For : <b>${esc(s.businessName || "POPY ELECTRICALS")}</b></div>
+            <div class="gsti-sign-space"></div>
+            <div class="gsti-sign-line">Authorized Signatory</div>
           </div>
         </div>
       </div>`;
@@ -2771,8 +3121,9 @@ let itemPageLimit = 40;
         </div>
         <div class="row-2">
           <div class="field"><label>GSTIN (optional)</label><input id="setGstin" class="input" value="${esc(s.gstin || "")}" /></div>
-          <div class="field"><label>Default Low-Stock Alert</label><input id="setDefLow" class="input" type="number" value="${s.defaultLowStock || 5}" /></div>
+          <div class="field"><label>State (on Tax Invoice)</label><input id="setBizState" class="input" placeholder="32-Kerala" value="${esc(s.businessState || "32-Kerala")}" /></div>
         </div>
+        <div class="field"><label>Default Low-Stock Alert</label><input id="setDefLow" class="input" type="number" value="${s.defaultLowStock || 5}" /></div>
         <div class="row-2">
           <div class="field"><label>UPI ID</label><input id="setUpiId" class="input" placeholder="name@upi" value="${esc(s.upiId || "")}" /></div>
           <div class="field"><label>UPI Payee Name</label><input id="setUpiName" class="input" value="${esc(s.upiName || "")}" /></div>
@@ -2915,6 +3266,7 @@ let itemPageLimit = 40;
           defaultTaxMode: $("#setTaxMode").value,
           gstRate: Number($("#setGstRate").value || 18),
           gstin: $("#setGstin").value.trim().toUpperCase(),
+          businessState: $("#setBizState").value.trim() || "32-Kerala",
           defaultLowStock: Number($("#setDefLow").value || 5),
           upiId: $("#setUpiId").value.trim(),
           upiName: $("#setUpiName").value.trim(),
@@ -3193,6 +3545,8 @@ let itemPageLimit = 40;
       if (it && confirm(`Delete ${it.name}?`)) DB.deleteRecord("items", it.id, `Deleted ${it.name}`);
     }));
 
+    document.querySelectorAll("[data-view-pur]").forEach((b) => b.addEventListener("click", () => openPurchaseViewModal(state.purchases.find((x) => x.id === b.dataset.viewPur))));
+    document.querySelectorAll("[data-photo-pur]").forEach((b) => b.addEventListener("click", () => quickUploadPurchasePhotos(state.purchases.find((x) => x.id === b.dataset.photoPur))));
     document.querySelectorAll("[data-edit-pur]").forEach((b) => b.addEventListener("click", () => openDocEditor("purchase", state.purchases.find((x) => x.id === b.dataset.editPur))));
     document.querySelectorAll("[data-cancel-pur]").forEach((b) => b.addEventListener("click", () => {
       const p = state.purchases.find((x) => x.id === b.dataset.cancelPur);

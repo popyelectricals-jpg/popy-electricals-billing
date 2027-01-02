@@ -619,17 +619,33 @@ function doPost(e) {
 
     try {
       const deleted = payload.deletedIds || {};
+      const isDelta = action === "syncDelta" && Boolean(payload.since);
+      const sinceMs = isDelta ? parseTs(payload.since) : 0;
+      const filterSince = function (tabRes) {
+        if (!isDelta || !sinceMs) return tabRes;
+        const recs = (tabRes.records || []).filter(function (r) {
+          return parseTs(r && r.updatedAt) >= sinceMs;
+        });
+        const del = {};
+        Object.keys(tabRes.deletedIds || {}).forEach(function (id) {
+          const d = tabRes.deletedIds[id];
+          if (parseTs(d && d.deletedAt) >= sinceMs) del[id] = d;
+        });
+        return { records: recs, deletedIds: del };
+      };
       return jsonResponse({
         ok: true,
-        bills: mergeTab(ss, "Bills", payload.bills || [], deleted.bills || {}),
-        estimates: mergeTab(ss, "Estimates", payload.estimates || [], deleted.estimates || {}),
-        purchases: mergeTab(ss, "Purchases", payload.purchases || [], deleted.purchases || {}),
-        items: mergeTab(ss, "Items", payload.items || [], deleted.items || {}),
-        expenses: mergeTab(ss, "Expenses", payload.expenses || [], deleted.expenses || {}),
-        suppliers: mergeTab(ss, "Suppliers", payload.suppliers || [], deleted.suppliers || {}),
-        customers: mergeTab(ss, "Customers", payload.customers || [], deleted.customers || {}),
-        payments: mergeTab(ss, "Payments", payload.payments || [], deleted.payments || {}),
-        auditLog: mergeTab(ss, "AuditLog", payload.auditLog || [], {}),
+        deltaSupported: true,
+        mode: isDelta ? "delta" : "full",
+        bills: filterSince(mergeTab(ss, "Bills", payload.bills || [], deleted.bills || {})),
+        estimates: filterSince(mergeTab(ss, "Estimates", payload.estimates || [], deleted.estimates || {})),
+        purchases: filterSince(mergeTab(ss, "Purchases", payload.purchases || [], deleted.purchases || {})),
+        items: filterSince(mergeTab(ss, "Items", payload.items || [], deleted.items || {})),
+        expenses: filterSince(mergeTab(ss, "Expenses", payload.expenses || [], deleted.expenses || {})),
+        suppliers: filterSince(mergeTab(ss, "Suppliers", payload.suppliers || [], deleted.suppliers || {})),
+        customers: filterSince(mergeTab(ss, "Customers", payload.customers || [], deleted.customers || {})),
+        payments: filterSince(mergeTab(ss, "Payments", payload.payments || [], deleted.payments || {})),
+        auditLog: filterSince(mergeTab(ss, "AuditLog", payload.auditLog || [], {})),
         settings: mergeSettingsTab(ss, payload.settings || null),
         serverTime: new Date().toISOString(),
       });

@@ -1041,6 +1041,7 @@
     firebaseError: "",
     sheetsConnected: false,
     sheetsError: "",
+    storageNote: "",
     lastSyncAt: state.lastSyncAt,
     syncing: false,
     userEmail: "",
@@ -1144,10 +1145,11 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       storageWarningShown = false;
+      syncStatus.storageNote = "";
     } catch (e) {
       if (!storageWarningShown) {
         storageWarningShown = true;
-        syncStatus.sheetsError = "Using IndexedDB offline cache (5 MB LocalStorage full — safe, no data lost).";
+        syncStatus.storageNote = "Using IndexedDB offline cache (5 MB LocalStorage full — safe, no data lost).";
       }
     }
     if (!skipNotify) notify();
